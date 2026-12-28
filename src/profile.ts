@@ -250,6 +250,17 @@ export interface ProfileConfig {
     headings: boolean; // bot names, selected tab, bio headings
     cards: boolean; // neon ring glow around bot cards
   };
+  atmosphere: {
+    effect: string; // none | snow | sparkles | embers | petals | rain | fireflies | dust
+    color: string; // primary particle color (foreground layer)
+    color2: string; // secondary particle color (depth layer)
+    density: string; // sparse | medium | heavy
+    speed: string; // slow | normal | fast
+    opacity: number; // 10-100 (%)
+    drift: string; // straight | gentle | windy
+    twinkle: boolean; // gentle opacity pulse on the background layer
+    depth: boolean; // second, slower background layer (body:after)
+  };
   customCss: string;
 }
 
@@ -616,6 +627,19 @@ export const DEFAULT_CONFIG: ProfileConfig = {
     headings: false,
     cards: false,
   },
+  // Off by default: designs saved before atmosphere existed inherit
+  // "none" through the sanitize merge and render exactly as before.
+  atmosphere: {
+    effect: "none",
+    color: "#eef6ff",
+    color2: "#b8d4f0",
+    density: "medium",
+    speed: "normal",
+    opacity: 75,
+    drift: "gentle",
+    twinkle: true,
+    depth: true,
+  },
   customCss: "",
 };
 
@@ -728,6 +752,10 @@ export function sanitizeConfig(raw: unknown): ProfileConfig {
     [cfg.cards as unknown as Record<string, unknown>, "polaroidTone", ["cream", "aged", "black", "spirit"]],
     [cfg.cards as unknown as Record<string, unknown>, "imageFilter", FILTER_VALUES],
     [cfg.cards as unknown as Record<string, unknown>, "nameTransform", TRANSFORM_VALUES],
+    [cfg.atmosphere as unknown as Record<string, unknown>, "effect", ["none", "snow", "sparkles", "embers", "petals", "rain", "fireflies", "dust"]],
+    [cfg.atmosphere as unknown as Record<string, unknown>, "density", ["sparse", "medium", "heavy"]],
+    [cfg.atmosphere as unknown as Record<string, unknown>, "speed", ["slow", "normal", "fast"]],
+    [cfg.atmosphere as unknown as Record<string, unknown>, "drift", ["straight", "gentle", "windy"]],
   ];
   const defaults = DEFAULT_CONFIG as unknown as Record<string, Record<string, unknown>>;
   for (const [obj, key, allowed] of enumFields) {
@@ -817,6 +845,7 @@ export function sanitizeConfig(raw: unknown): ProfileConfig {
     : "";
   cfg.cursor.hotspotX = Math.min(64, Math.max(0, Math.round(cfg.cursor.hotspotX)));
   cfg.cursor.hotspotY = Math.min(64, Math.max(0, Math.round(cfg.cursor.hotspotY)));
+  cfg.atmosphere.opacity = Math.min(100, Math.max(10, Math.round(cfg.atmosphere.opacity)));
   // Designs saved before box text color existed: box ink was the
   // page text color, so keep exactly that.
   if (isRecord(raw) && isRecord(raw.box) && !("textColor" in raw.box)) {
@@ -920,8 +949,13 @@ export const PRESETS: Preset[] = [
   {
     name: "Library",
     category: "Library & books",
-    blurb: "Archival dark-romance library: bot cards as aged leather books — banded oxblood spines, cream page blocks, ribbon bookmarks, gilt frames, catalog-label tags, varied dark leathers leaning on wooden shelves; hover pulls a book out and swings its cover right-to-left off the spine, revealing a full-card description page beneath, spine and page block still visible around it. Parchment bio. Follow reads “Join the library”.",
-    config: preset("Library", {}),
+    blurb: "Archival dark-romance library: bot cards as aged leather books — banded oxblood spines, cream page blocks, ribbon bookmarks, gilt frames, catalog-label tags, varied dark leathers leaning on wooden shelves; hover pulls a book out and swings its cover right-to-left off the spine, revealing a full-card description page beneath, spine and page block still visible around it. Parchment bio, dust motes drifting in the light. Follow reads “Join the library”.",
+    // depth: false on purpose: Library is the heaviest preset, and a
+    // second dust layer pushed its export to 68,820 chars — too close
+    // to Janitor's ~70k About Me cap once a bio is pasted with it.
+    // Single-layer dust keeps real bio headroom; users can re-enable
+    // Two-layer depth in Atmosphere if they want it.
+    config: preset("Library", { atmosphere: { effect: "dust", color: "#e8dcc4", color2: "#c9a35c", density: "sparse", speed: "slow", opacity: 45, drift: "gentle", twinkle: true, depth: false } }),
   },
   {
     name: "Library Parchment",
@@ -958,6 +992,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#101a24", textColor: "#9db4c8", selectedBg: "#274b66", selectedText: "#eef5fb", indicatorColor: "#9fc6e8", spacing: 10, transform: "uppercase" },
       controls: { inputBg: "#090f16", inputText: "#dce8f2", inputBorder: "#2a3d4f", filterBg: "#101a24", filterText: "#dce8f2", totalBg: "#274b66", totalText: "#eef5fb" },
       cards: { style: "standard", surface: "frost", bg1: "#1a2c40", bg2: "#0f1d2d", borderColor: "#9fc6e8", radius: 16, nameFont: fontValue("Cinzel"), nameColor: "#eef5fb", nameSize: 22, creatorColor: "#9db4c8", descColor: "#c3d5e6", tagBg: "#0a141f", tagText: "#b9cddd", tagBorder: "#35506b", tagRadius: 999, limitlessBg: "#7d1a2a", ribbonBg: "#274b66", ribbonText: "#eef5fb", tokenColor: "#7d99b5", shelf: false, hover: "shine" },
+      atmosphere: { effect: "snow", color: "#eef6ff", color2: "#b8d4f0", density: "medium", speed: "normal", opacity: 80, drift: "gentle", twinkle: false, depth: true },
       neon: { color: "#9fc6e8", intensity: 38, username: false, headings: true, cards: false },
       footer: { bg: "#0a121a", textColor: "#7d99b5", borderColor: "#2a3d4f" },
     }),
@@ -1064,7 +1099,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Haunted Victorian",
     category: "Dark & horror",
-    blurb: "A haunted manor wall: damask wallpaper, heavy brass double frames with corner rosettes, oval portrait avatar, blood-red blackletter name by candlelight, arched portrait bot cards. Follow reads “Enter the manor”.",
+    blurb: "A haunted manor wall: damask wallpaper, heavy brass double frames with corner rosettes, oval portrait avatar, blood-red blackletter name by candlelight, arched portrait bot cards, dust motes in the candlelight. Follow reads “Enter the manor”.",
     config: preset("Haunted Victorian", {
       page: { bgType: "pattern", bg1: "#1c1218", bg2: "#281a22", bg3: "#110a0f", pattern: "damask", patternColor: "#7a6347", patternOpacity: 34, textColor: "#e8dcc8", linkColor: "#d96a6a", font: fontValue("Cardo"), selectionBg: "#6e1423", selectionText: "#f3e5cf", scrollbarThumb: "#7a6347", scrollbarTrack: "#120c10" },
       header: { bg1: "#21161d", bg2: "#150e13", textColor: "#e8dcc8", logoColor: "#e8dcc8", logoSubColor: "#b08d57", borderColor: "#7a6347", searchBg: "#120c10", searchText: "#e8dcc8", createBg: "#6e1423", createText: "#f3e5cf", chrome: "wood" },
@@ -1077,13 +1112,14 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#1e151b", textColor: "#cbb894", selectedBg: "#6e1423", selectedText: "#f3e5cf", indicatorColor: "#b08d57", radius: 4, font: fontValue("Cinzel"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#120c10", inputText: "#e8dcc8", inputBorder: "#7a6347", filterBg: "#1e151b", filterText: "#e8dcc8", totalBg: "#6e1423", totalText: "#f3e5cf", radius: 4 },
       cards: { hover: "curtain", style: "standard", surface: "manor", imageFilter: "grayscale", bg1: "#251a21", bg2: "#170f15", borderColor: "#a8845a", borderWidth: 3, radius: 6, nameFont: fontValue("Grenze Gotisch"), nameColor: "#e07a7a", nameSize: 24, creatorColor: "#c9a86a", creatorFont: fontValue("Cardo"), descColor: "#d8c8a8", tagBg: "#120c10", tagText: "#cbb894", tagBorder: "#7a6347", limitlessBg: "#6e1423", limitlessText: "#f3e5cf", ribbonBg: "#6e1423", ribbonText: "#f3e5cf", tokenColor: "#a68a64", shelf: false, imageRadius: 4 },
+      atmosphere: { effect: "dust", color: "#d8c8a8", color2: "#b08d57", density: "sparse", speed: "slow", opacity: 40, drift: "gentle", twinkle: true, depth: true },
       footer: { bg: "#120c10", textColor: "#a68a64", borderColor: "#7a6347" },
     }),
   },
   {
     name: "Graveyard",
     category: "Dark & horror",
-    blurb: "A moonlit graveyard in fog: headstone profile panel and coffin-shaped bot cards with a cross over each portrait, swinging gently from the top on hover. Follow reads “Rest a while”.",
+    blurb: "A moonlit graveyard in fog: headstone profile panel and coffin-shaped bot cards with a cross over each portrait, swinging gently from the top on hover, fireflies over the fog. Follow reads “Rest a while”.",
     config: preset("Graveyard", {
       page: { bgType: "pattern", bg1: "#12181a", bg2: "#1c2620", bg3: "#0b1011", pattern: "fog", patternColor: "#aebba9", patternOpacity: 30, textColor: "#dfe6da", linkColor: "#a8c8a0", font: fontValue("Cardo"), selectionBg: "#2e4a3a", selectionText: "#e8eee4", scrollbarThumb: "#9fb4a8", scrollbarTrack: "#0e1314" },
       header: { bg1: "#171e20", bg2: "#101617", textColor: "#dfe6da", logoColor: "#e8eee4", logoSubColor: "#8fa393", borderColor: "#3d4a42", searchBg: "#0e1314", searchText: "#dfe6da", createBg: "#2e4a3a", createText: "#e8eee4" },
@@ -1096,6 +1132,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#171e20", textColor: "#aebba9", selectedBg: "#2e4a3a", selectedText: "#e8eee4", indicatorColor: "#9fb4a8", radius: 999, font: fontValue("Cinzel"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#0e1314", inputText: "#dfe6da", inputBorder: "#3d4a42", filterBg: "#171e20", filterText: "#dfe6da", totalBg: "#2e4a3a", totalText: "#e8eee4", radius: 999 },
       cards: { style: "coffin", surface: "tombstone", imageFilter: "moody", bg1: "#2e3a38", bg2: "#1a2220", borderColor: "#b7c8bc", borderWidth: 2, radius: 28, nameFont: fontValue("Cinzel"), nameColor: "#eef3ea", nameSize: 21, creatorColor: "#a8bba9", creatorFont: fontValue("Cardo"), descColor: "#ccd8c6", tagBg: "#141a1c", tagText: "#c4cfc0", tagBorder: "#4a5a50", limitlessBg: "#5e1a1e", limitlessText: "#f3e5cf", ribbonBg: "#2e4a3a", ribbonText: "#e8eee4", tokenColor: "#a8bba9", shelf: false, imageRadius: 10, hover: "swing" },
+      atmosphere: { effect: "fireflies", color: "#cfe8a8", color2: "#8fae6a", density: "sparse", speed: "slow", opacity: 70, drift: "gentle", twinkle: true, depth: true },
       footer: { bg: "#101617", textColor: "#8fa393", borderColor: "#3d4a42" },
     }),
   },
@@ -1174,6 +1211,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#1e242e", textColor: "#aeb9c6", selectedBg: "#3d4a5c", selectedText: "#f0d9ae", indicatorColor: "#f0b35c", radius: 4, font: fontValue("DM Sans"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#12161c", inputText: "#e2e6ea", inputBorder: "#3d4a5c", filterBg: "#1e242e", filterText: "#e2e6ea", totalBg: "#8a6428", totalText: "#f7ecd2", radius: 4 },
       cards: { style: "standard", surface: "noir", tagStyle: "tilted", imageFilter: "grayscale", imageHoverColor: true, bg1: "#26303e", bg2: "#171e27", borderColor: "#5a6a7e", radius: 6, nameFont: fontValue("DM Serif Text"), nameColor: "#f0d9ae", nameSize: 23, creatorColor: "#9db0c4", creatorFont: fontValue("DM Sans"), descColor: "#ccd6e2", tagBg: "#141a21", tagText: "#d8e0ea", tagBorder: "#f0b35c", limitlessBg: "#8c2323", limitlessText: "#f2e3d5", ribbonBg: "#8a6428", ribbonText: "#f7ecd2", tokenColor: "#93a5ba", shelf: false, imageRadius: 4, hover: "slide" },
+      atmosphere: { effect: "rain", color: "#aeb9c6", color2: "#7d99b5", density: "sparse", speed: "fast", opacity: 55, drift: "straight", twinkle: false, depth: true },
       neon: { color: "#f0b35c", intensity: 34, username: true, headings: false, cards: false },
       cursor: { page: "default", interactive: "crosshair", customUrl: "", hotspotX: 0, hotspotY: 0 },
       footer: { bg: "#141a21", textColor: "#8494a8", borderColor: "#3d4a5c" },
@@ -1201,7 +1239,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Greenhouse Horror",
     category: "Dark & horror",
-    blurb: "A haunted greenhouse: glass-pane grid over forest green, arched mullioned profile panel and bio, bot cards as arched doors with brass keyholes that swing open on hover, dried-rose accents. Follow reads “Enter the greenhouse”.",
+    blurb: "A haunted greenhouse: glass-pane grid over forest green, arched mullioned profile panel and bio, bot cards as arched doors with brass keyholes that swing open on hover, dried-rose accents, fireflies among the panes. Follow reads “Enter the greenhouse”.",
     config: preset("Greenhouse Horror", {
       page: { bgType: "pattern", bg1: "#14241a", bg2: "#1e3324", bg3: "#0c1710", pattern: "panes", patternColor: "#3d5a44", patternOpacity: 70, textColor: "#e8e4d4", linkColor: "#d9a0a8", font: fontValue("Cardo"), selectionBg: "#5a6b48", selectionText: "#f0ecd8", scrollbarThumb: "#a9b18a", scrollbarTrack: "#0d1711" },
       header: { bg1: "#18281e", bg2: "#101c14", textColor: "#e8e4d4", logoColor: "#e8e4d4", logoSubColor: "#a9b18a", borderColor: "#3d5a44", searchBg: "#0d1711", searchText: "#e8e4d4", createBg: "#5a6b48", createText: "#f0ecd8" },
@@ -1214,6 +1252,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#18281e", textColor: "#b8c0a4", selectedBg: "#5a6b48", selectedText: "#f0ecd8", indicatorColor: "#d9a0a8", radius: 999, font: fontValue("Cinzel"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#0d1711", inputText: "#e8e4d4", inputBorder: "#3d5a44", filterBg: "#18281e", filterText: "#e8e4d4", totalBg: "#a85662", totalText: "#f7ecec", radius: 999 },
       cards: { style: "keyhole", surface: "greenhouse", imageFilter: "sepia", bg1: "#243c2c", bg2: "#16241b", borderColor: "#b8c49a", radius: 12, nameFont: fontValue("Cinzel"), nameColor: "#f0ecd8", nameSize: 21, creatorColor: "#d9a0a8", creatorFont: fontValue("Cardo"), descColor: "#d4dcc2", tagBg: "#0d1711", tagText: "#d8e0c0", tagBorder: "#5a7a5e", tagRadius: 999, limitlessBg: "#7a2021", limitlessText: "#f3e5cf", ribbonBg: "#5a6b48", ribbonText: "#f0ecd8", tokenColor: "#a9b18a", shelf: false, imageRadius: 10, hover: "open" },
+      atmosphere: { effect: "fireflies", color: "#d8e8a0", color2: "#a9b18a", density: "sparse", speed: "slow", opacity: 65, drift: "gentle", twinkle: true, depth: true },
       footer: { bg: "#101c14", textColor: "#8fa07e", borderColor: "#3d5a44" },
     }),
   },
@@ -1565,6 +1604,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#12201a", textColor: "#b7d3c0", selectedBg: "#2e4a3a", selectedText: "#e8eee4", indicatorColor: "#c9a35c", radius: 999, font: fontValue("Fraunces"), spacing: 10, transform: "uppercase" },
       controls: { inputBg: "#0a0f0d", inputText: "#dde6da", inputBorder: "#2e4a3a", filterBg: "#16241c", filterText: "#dde6da", totalBg: "#2e4a3a", totalText: "#e8eee4", radius: 999 },
       cards: { style: "standard", surface: "frost", divider: "dotted", bg1: "#1a2b21", bg2: "#101a15", borderColor: "#7fae8c", radius: 14, nameFont: fontValue("Fraunces"), nameColor: "#e8e2cf", nameSize: 21, creatorColor: "#b7d3c0", creatorFont: fontValue("Crimson Text"), descColor: "#d4e0d2", tagBg: "#0a0f0d", tagText: "#b7d3c0", tagBorder: "#5e8f7b", tagRadius: 999, limitlessBg: "#6e1423", limitlessText: "#f3e5cf", ribbonBg: "#2e4a3a", ribbonText: "#e8eee4", tokenColor: "#93b3a0", shelf: false, imageRadius: 10, hover: "lift" },
+      atmosphere: { effect: "snow", color: "#e6f2e8", color2: "#9fc6ae", density: "sparse", speed: "slow", opacity: 65, drift: "gentle", twinkle: false, depth: true },
       footer: { bg: "#0a0f0d", textColor: "#93b3a0", borderColor: "#2e4a3a" },
     }),
   },
@@ -2699,6 +2739,148 @@ function imageFilterValue(name: string): string {
   }
 }
 
+/** Ambient particle overlay (atmosphere): pure-CSS falling/drifting
+ *  particles over the whole profile page. Foreground layer on
+ *  body:before, optional slower depth layer on body:after, both
+ *  fixed, inset 0, pointer-events none — they can never block
+ *  follow, options/block/report, or navigation. No images, no
+ *  url(), and no "*", "/", or "~" characters, so the export stays
+ *  Janitor-safe. Each layer is 2-3 gradient tiles at staggered
+ *  sizes; the keyframes move background-position by exact tile
+ *  multiples (one tile height vertically, whole tile widths for
+ *  drift), so the loop is seamless. */
+interface AtmosphereLayer {
+  image: string;
+  size: string;
+  from: string;
+  to: string;
+  duration: number; // seconds
+}
+
+function atmosphereLayer(c: ProfileConfig, background: boolean): AtmosphereLayer {
+  const a = c.atmosphere;
+  const color = background ? a.color2 : a.color;
+  // Tile heights by density; widths are half the height so a gentle
+  // drift of one tile width per cycle stays a shallow diagonal.
+  const heights =
+    a.density === "sparse" ? [260, 240, 220] : a.density === "heavy" ? [130, 115, 100] : [180, 165, 150];
+  const tiles = (background ? heights.slice(0, 2) : heights).map((h) => ({
+    w: Math.round(h / 2),
+    h,
+  }));
+  const soft = (alpha: number) => (alpha >= 100 ? color : hexToRgba(color, alpha));
+  const px = (n: number) => Math.round(n * 100) / 100;
+  const dot = (r: number, halo: number, x: number, y: number, alpha = 100) =>
+    halo <= 2.2
+      ? `radial-gradient(circle at ${x}% ${y}%, ${soft(alpha)} 0 ${px(r)}px, transparent ${px(r + halo)}px)`
+      : `radial-gradient(circle at ${x}% ${y}%, ${soft(alpha)} 0 ${px(r)}px, ${soft(Math.round(alpha * 0.45))} ${px(r + halo * 0.5)}px, transparent ${px(r + halo)}px)`;
+  const spots: Array<[number, number]> = background
+    ? [[68, 24], [24, 62]]
+    : [[22, 30], [72, 58], [44, 82]];
+  let layers: string[];
+  switch (a.effect) {
+    case "sparkles":
+      layers = spots.map(([x, y], i) => dot(background ? 0.9 : 1.3 - i * 0.2, 3.4, x, y));
+      break;
+    case "embers":
+      layers = spots.map(([x, y], i) => dot(background ? 1.2 : 2 - i * 0.35, 5, x, y));
+      break;
+    case "petals":
+      layers = spots.map(([x, y], i) => {
+        const rx = background ? 5 : 7.5 - i * 1.2;
+        const ry = Math.round(rx * 0.55 * 10) / 10;
+        return `radial-gradient(ellipse ${rx}px ${ry}px at ${x}% ${y}%, ${soft(92)} 0 62%, transparent 72%)`;
+      });
+      break;
+    case "rain": {
+      const gaps = background ? [71, 113] : [43, 67, 97];
+      layers = gaps.map(
+        (gap) =>
+          `repeating-linear-gradient(102deg, transparent 0 ${gap - 1}px, ${soft(background ? 55 : 80)} ${gap - 1}px ${gap}px, transparent ${gap}px ${gap + 23}px)`,
+      );
+      break;
+    }
+    case "fireflies":
+      layers = spots.map(([x, y], i) => dot(background ? 1.4 : 2.1 - i * 0.3, 11, x, y));
+      break;
+    case "dust":
+      layers = spots.map(([x, y], i) => dot(background ? 0.8 : 1.2 - i * 0.15, 2.2, x, y, 72));
+      break;
+    default: // snow
+      layers = spots.map(([x, y], i) => dot(background ? 1.5 : 2.9 - i * 0.65, 1.6, x, y));
+      break;
+  }
+  const rising = a.effect === "embers" || a.effect === "fireflies" || a.effect === "sparkles";
+  const driftTiles = a.drift === "windy" ? 2 : a.drift === "gentle" ? 1 : 0;
+  const starts = tiles.map((t, i) => ({
+    x: Math.round(t.w * ([0.13, 0.57, 0.31][i % 3] ?? 0)),
+    y: Math.round(t.h * ([0.21, 0.64, 0.42][i % 3] ?? 0)),
+  }));
+  const from = starts.map((s) => `${s.x}px ${s.y}px`).join(", ");
+  const to = tiles
+    .map((t, i) => {
+      const s = starts[i] ?? { x: 0, y: 0 };
+      const dx = driftTiles * t.w * (i % 2 === 0 ? 1 : -1);
+      const dy = rising ? -t.h : t.h;
+      return `${s.x + dx}px ${s.y + dy}px`;
+    })
+    .join(", ");
+  const durations: Record<string, [number, number]> = {
+    slow: [22, 34],
+    normal: [13, 21],
+    fast: [7, 11],
+  };
+  const rainDurations: Record<string, [number, number]> = {
+    slow: [2.2, 3.4],
+    normal: [1.2, 2],
+    fast: [0.7, 1.1],
+  };
+  const pair = (a.effect === "rain" ? rainDurations : durations)[a.speed] ?? [13, 21];
+  return {
+    image: layers.join(", "),
+    size: tiles.map((t) => `${t.w}px ${t.h}px`).join(", "),
+    from,
+    to,
+    duration: background ? pair[1] : pair[0],
+  };
+}
+
+function atmosphereDecls(
+  c: ProfileConfig,
+  background: boolean,
+): Array<[string, string]> {
+  const a = c.atmosphere;
+  const layer = atmosphereLayer(c, background);
+  const name = background ? "profile-atmosphere-bg" : "profile-atmosphere-fg";
+  // Twinkle pulses the background layer; without a depth layer it
+  // pulses the foreground instead, so the toggle always does
+  // something visible.
+  const twinkleHere = a.twinkle && (background || !a.depth);
+  const twinkleDur = a.effect === "fireflies" || a.effect === "sparkles" ? 3.2 : 5;
+  return [
+    ["content", '""'],
+    ["position", "fixed"],
+    ["top", "0"],
+    ["right", "0"],
+    ["bottom", "0"],
+    ["left", "0"],
+    ["pointer-events", "none"],
+    ["z-index", background ? "9998" : "9999"],
+    ["background-image", layer.image],
+    ["background-size", layer.size],
+    ["background-position", layer.from],
+    ["background-repeat", "repeat"],
+    ["opacity", String(a.opacity / 100)],
+    [
+      "animation",
+      `${name} ${layer.duration}s linear infinite` +
+        (twinkleHere
+          ? `, profile-atmosphere-twinkle ${twinkleDur}s ease-in-out infinite alternate`
+          : ""),
+    ],
+  ];
+}
+
 export function buildRules(c: ProfileConfig): CssRule[] {
   // Sanitize first: live text in a hex color field (half-typed) or a
   // cursor URL must never reach generated CSS unvalidated.
@@ -2751,6 +2933,14 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       : [["background-image", pageDecls.find(([k]) => k === "background-image")?.[1] ?? ""]] as Array<[string, string]>),
   ]);
   add("Page background", "a", [["color", c.page.linkColor]]);
+  // Ambient particle overlay over the whole page (see
+  // atmosphereLayer): foreground on body:before, slower depth
+  // layer on body:after. pointer-events none on both, so nothing
+  // underneath loses a click.
+  if (c.atmosphere.effect !== "none") {
+    add("Atmosphere", "body:before", atmosphereDecls(c, false));
+    if (c.atmosphere.depth) add("Atmosphere", "body:after", atmosphereDecls(c, true));
+  }
   // Cursor rules are emitted at the very end of buildRules (see
   // below): the follow/tab/button base rules set cursor: pointer,
   // and a cursor rule near the top lost to them.
@@ -3726,13 +3916,18 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       ["transition", `transform ${turn}, box-shadow 0.45s ease`],
     ]);
     if (k.varyCovers) {
+      // Image/color/border only: size/position/repeat depend solely
+      // on spine/page geometry, so every variant's lists are byte-
+      // identical to the base rule's above, which already sets them
+      // !important. Repeating them per leather cost ~550 chars a
+      // rule (~5.5k across desktop+mobile) and pushed Library's
+      // export against Janitor's ~70k About Me cap; the longhands
+      // are independent, so overriding image alone changes nothing
+      // visually.
       leathers.forEach(([cover1, cover2, spineColor, border], i) => {
         const variant = bookBackground(cover1, cover2, spineColor, spine, pageW, pageH);
         add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(6n+${i + 2})`, [
           ["background-image", imp(variant.image)],
-          ["background-size", imp(variant.size)],
-          ["background-position", imp(variant.position)],
-          ["background-repeat", imp(variant.repeat)],
           ["background-color", imp(cover1)],
           ["border-color", imp(border)],
         ]);
@@ -6112,13 +6307,12 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       ...(shelved ? [["margin-bottom", "30px"] as [string, string]] : []),
     ], "mobile");
     if (k.varyCovers) {
+      // Image only, same reasoning as desktop: the mobile base rule
+      // above already sets the identical size/position/repeat lists.
       leathers.forEach(([cover1, cover2, spineColor], i) => {
         const variant = bookBackground(cover1, cover2, spineColor, spineM, pageWM, pageHM);
         add("Mobile", `.pp-cc-wrapper:nth-child(6n+${i + 2})`, [
           ["background-image", imp(variant.image)],
-          ["background-size", imp(variant.size)],
-          ["background-position", imp(variant.position)],
-          ["background-repeat", imp(variant.repeat)],
         ], "mobile");
       });
     }
@@ -6457,7 +6651,25 @@ function animationCss(c: ProfileConfig): string {
       parts.push(`@keyframes profile-card-pulse { 0% { box-shadow: ${tube}0 0 0 1px ${hexToRgba(c.cards.borderColor, 55)}, 0 0 12px ${hexToRgba(c.cards.borderColor, 35)}; } 50% { box-shadow: ${tube}0 0 0 2px ${hexToRgba(c.cards.borderColor, 85)}, 0 0 30px ${hexToRgba(c.cards.borderColor, 65)}; } 100% { box-shadow: ${tube}0 0 0 1px ${hexToRgba(c.cards.borderColor, 55)}, 0 0 12px ${hexToRgba(c.cards.borderColor, 35)}; } }`);
     }
   }
+  if (c.atmosphere.effect !== "none") {
+    const fg = atmosphereLayer(c, false);
+    parts.push(`@keyframes profile-atmosphere-fg { 0% { background-position: ${fg.from}; } 100% { background-position: ${fg.to}; } }`);
+    if (c.atmosphere.depth) {
+      const bg = atmosphereLayer(c, true);
+      parts.push(`@keyframes profile-atmosphere-bg { 0% { background-position: ${bg.from}; } 100% { background-position: ${bg.to}; } }`);
+    }
+    if (c.atmosphere.twinkle) {
+      const peak = c.atmosphere.opacity / 100;
+      const trough = Math.round(peak * 0.35 * 1000) / 1000;
+      parts.push(`@keyframes profile-atmosphere-twinkle { 0% { opacity: ${trough}; } 100% { opacity: ${peak}; } }`);
+    }
+  }
   const still: string[] = [];
+  if (c.atmosphere.effect !== "none") {
+    // Reduced motion: particles stay, perfectly still.
+    still.push("body:before { animation: none; }");
+    if (c.atmosphere.depth) still.push("body:after { animation: none; }");
+  }
   if (parts.length) still.push(".pp-uc-title { animation: none; }", ".pp-uc-title:after { animation: none; }", ".pp-uc-background { animation: none; }");
   const bookOpens =
     c.cards.style === "book" && c.cards.bookOpenMode !== "lift";
@@ -6744,6 +6956,10 @@ export function scopeSelector(selector: string, scope: string): string {
       if (!s) return s;
       if (s === "body" || s === "html" || s === ":root") return scope;
       if (s.startsWith("body ") || s.startsWith("body>")) return scope + s.slice(4);
+      // Atmosphere overlay: body:before/body:after become the mock
+      // root's own pseudo-elements (theme.css pins them absolute so
+      // they clip to the mock instead of fixing to the editor).
+      if (s.startsWith("body:")) return scope + s.slice(4);
       return `${scope} ${s}`;
     })
     .join(", ");

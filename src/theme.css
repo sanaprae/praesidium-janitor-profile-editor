@@ -307,3 +307,16 @@
 .mock-profile.is-phone .pp-cc-list-container > * { margin: 0; }
 .mock-profile.is-phone .pp-cc-avatar { height: 120px; }
 .mock-profile.is-phone .mock-follow-row { justify-content: center; }
+
+
+/* Atmosphere overlay in the mock: the exported body:before/body:after
+   layers are fixed to the viewport on Janitor; in the preview they
+   pin to the mock instead and clip to its rounded frame. */
+.mock-profile:before,
+.mock-profile:after {
+  position: absolute !important;
+  /* Above the mock's own content, below the editor chrome: the
+     exported z-index 9998/9999 would paint over the editor header
+     while the tall mock scrolls under it. */
+  z-index: 5 !important;
+}

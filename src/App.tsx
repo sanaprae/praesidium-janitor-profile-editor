@@ -2110,7 +2110,7 @@ export function App() {
 
 const SECTION_GROUPS: Array<[string, string[]]> = [
   ["Start", ["Presets"]],
-  ["Page frame", ["Page background", "Header", "Footer"]],
+  ["Page frame", ["Page background", "Atmosphere", "Header", "Footer"]],
   ["Profile header", ["Profile box", "Avatar", "Username", "Stats"]],
   ["Bio & follow button", ["Bio panel", "Follow & options"]],
   ["Characters", ["Tabs & character controls", "Bot cards"]],
@@ -2481,6 +2481,51 @@ function DesignPanel({
           are pure gradients. A custom scrollbar can't be scoped to your profile:
           ::-webkit-scrollbar restyles the whole page for every visitor, and Janitor
           may strip it. Off unless you turn it on.
+        </p>
+      </Section>
+
+      <Section {...sectionProps("Atmosphere")} hint="Falling weather / particles over the whole page">
+        <Select label="Effect" value={c.atmosphere.effect}
+          options={[["none", "None"], ["snow", "Snow"], ["sparkles", "Sparkles"], ["embers", "Embers (rising)"], ["petals", "Petals"], ["rain", "Rain"], ["fireflies", "Fireflies"], ["dust", "Dust motes"]]}
+          onChange={(v) => {
+            const look: Record<string, { color: string; color2: string; twinkle: boolean }> = {
+              snow: { color: "#eef6ff", color2: "#b8d4f0", twinkle: false },
+              sparkles: { color: "#ffd76a", color2: "#fff3c4", twinkle: true },
+              embers: { color: "#ff9a3c", color2: "#ff5a2a", twinkle: true },
+              petals: { color: "#f2b8cf", color2: "#e56b9f", twinkle: false },
+              rain: { color: "#aeb9c6", color2: "#7d99b5", twinkle: false },
+              fireflies: { color: "#d8e8a0", color2: "#8fae6a", twinkle: true },
+              dust: { color: "#e8dcc4", color2: "#c9a35c", twinkle: true },
+            };
+            set("atmosphere", { effect: v, ...(look[v] ?? {}) });
+          }} />
+        {c.atmosphere.effect !== "none" && (
+          <>
+            <ColorField label="Particle color" value={c.atmosphere.color}
+              onChange={(v) => set("atmosphere", { color: v })} />
+            <ColorField label="Second color (depth layer)" value={c.atmosphere.color2}
+              onChange={(v) => set("atmosphere", { color2: v })} />
+            <Select label="Density" value={c.atmosphere.density}
+              options={[["sparse", "Sparse"], ["medium", "Medium"], ["heavy", "Heavy"]]}
+              onChange={(v) => set("atmosphere", { density: v })} />
+            <Select label="Speed" value={c.atmosphere.speed}
+              options={[["slow", "Slow"], ["normal", "Normal"], ["fast", "Fast"]]}
+              onChange={(v) => set("atmosphere", { speed: v })} />
+            <Select label="Drift" value={c.atmosphere.drift}
+              options={[["straight", "Straight"], ["gentle", "Gentle"], ["windy", "Windy"]]}
+              onChange={(v) => set("atmosphere", { drift: v })} />
+            <Slider label="Opacity" value={c.atmosphere.opacity} min={10} max={100} unit="%"
+              onChange={(v) => set("atmosphere", { opacity: v })} />
+            <Toggle label="Twinkle (gentle pulse)" value={c.atmosphere.twinkle}
+              onChange={(v) => set("atmosphere", { twinkle: v })} />
+            <Toggle label="Depth layer (slower second layer)" value={c.atmosphere.depth}
+              onChange={(v) => set("atmosphere", { depth: v })} />
+          </>
+        )}
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          Uses pure CSS gradients and @keyframes (verified live on Janitor).
+          Overlays use pointer-events: none so buttons, cards, and
+          block/report stay clickable. Reduced-motion visitors see static particles.
         </p>
       </Section>
 

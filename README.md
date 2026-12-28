@@ -47,6 +47,17 @@ header, notifications, tabs, and the mobile bottom nav are only ever
 restyled — never hidden, moved, or relabeled. Custom CSS that tries is
 blocked at export.
 
+The **Atmosphere** section (under Page frame) adds a pure-CSS particle
+overlay over the whole profile — snow, sparkles, rising embers, petals,
+rain, fireflies, or dust motes — with colors, density, speed, drift,
+opacity, twinkle, and an optional slower depth layer. It is gradients
+and `@keyframes` only (no images), sits on `body:before`/`body:after`
+with `pointer-events: none` so buttons, cards, and block/report stay
+clickable, and reduced-motion visitors see the particles static. A few
+presets ship with it on (Library and Haunted Victorian dust, Vintermyr
+and Swamp Winter snow, Rainy Noir rain, Graveyard and Greenhouse Horror
+fireflies); every other preset and older saved designs start with it off.
+
 Fonts in the picker are only families Janitor already loads on profile
 pages, so nothing needs importing. Selectors are stable `.pp-*` /
 `.profile-*` labels; they can still break if Janitor rearranges its
