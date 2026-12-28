@@ -1,1 +1,100 @@
-# praesidum-janitor-css-editor
+# Praesidium Janitor Profile Editor
+
+Design a JanitorAI profile page theme — page background, profile box,
+avatar, username, bio panel, follow button, tabs, and bot cards — with a
+live mock preview (desktop and phone widths), 43 presets, and an export
+shaped to survive Janitor's About Me renderer.
+
+It's a static site: no account, no server, no database. Saved designs,
+your in-progress draft, and your preferences live in your browser's
+local storage. **Saved → Download backup (JSON)** exports all of it to a
+file you can restore in any other browser running this editor.
+
+Not affiliated with JanitorAI.
+
+## Using it
+
+1. Pick a preset in **Design** (search, category, ★ favorites, recent),
+   then adjust each part of the page. The mock profile updates live;
+   check the **Phone** preview width too — Janitor profiles clip badly
+   around 576px.
+2. In **Export**, type your real bio text, then choose the copy that
+   matches what you're replacing on Janitor:
+   - **Copy bio + style** replaces the *whole* About Me (bio included).
+   - **Copy style only** pastes over *only* the old `<style>…</style>`
+     block. Replacing the whole About Me with style only eats your bio.
+3. Paste into **Profile Settings → About me**. Don't use the Edit-profile
+   `</>` source dialog — it strips `<style>` blocks on save. Paste
+   exactly as copied: no blank line before, inside, or after the block,
+   and don't reformat it.
+
+### Why the export looks like that
+
+Janitor has no separate profile CSS field — profile CSS lives inside
+About Me as a `<style>` block after your bio, and About Me is read as
+Markdown. The renderer cuts the stylesheet at comments, blank lines,
+indented lines, and `*`, `/`, and `~` characters, then prints the rest
+as plain bio text. So the export is one compact rule per line: no
+comments, no blank or indented lines, no `*`/`/`/`~`, standalone
+single-selector rules, and it stays under About Me's ~70,000-character
+cap. The Export tab runs a paste check that simulates this before you
+copy, and blocks export on anything Janitor would strip or that breaks
+its malicious-CSS rules.
+
+Safety rules are built in: the follow button may be relabeled (screen
+readers still announce Follow/Following), but block, report, options,
+header, notifications, tabs, and the mobile bottom nav are only ever
+restyled — never hidden, moved, or relabeled. Custom CSS that tries is
+blocked at export.
+
+Fonts in the picker are only families Janitor already loads on profile
+pages, so nothing needs importing. Selectors are stable `.pp-*` /
+`.profile-*` labels; they can still break if Janitor rearranges its
+page, but hashed `.css-*` classes break far more often, so none are used.
+
+## Running / hosting it yourself
+
+You need Node 18+ (or Bun) only to *build* it; visitors just open a link.
+
+```sh
+bun install      # or: npm install
+bun run dev      # local development
+bun run build    # typecheck + production build into dist/
+bun run preview  # serve the production build locally
+```
+
+`dist/` is plain static files with relative asset paths, so it works
+from any static host and any subpath without rebuilding:
+
+- **GitHub Pages:** this repo includes `.github/workflows/deploy.yml`.
+  Push to `main`, then set **Settings → Pages → Source: GitHub Actions**.
+  The site lands at `https://<user>.github.io/praesidium-janitor-profile-editor/`.
+  Pages sites are public URLs even when the repo is private — unlisted
+  only in the sense that nothing links to it until you share the link.
+- **Anywhere else:** upload the contents of `dist/` to any static host.
+
+One caveat for visitors: because saving is browser-local, clearing site
+data erases saved designs, and each browser/device starts empty. The
+JSON backup in **Saved** is the way to move or keep a copy. A single
+design can also move as a bundle: **Export → Copy/Download design bundle
+(JSON)**, restored via **Export → Import a design bundle**.
+
+## Credits & terms
+
+Full credits in [CREDITS.md](CREDITS.md) and in the editor's footer.
+In short: Puppy's JAI Page Breakdown selector map (referenced with
+permission), Tigerfonts' Janitor font catalog, 333Faerieology's bio
+tutorial workflow (Tezavrus, her teacher), the JanitorAI Code Collection
+contributors, Temani Afif's CSS Generators, and Google Fonts for preview
+rendering. The Vintermyr Winter preset comes from Sana Praesidium's
+Vintermyr project, which spawned these editors.
+
+- **Code:** MIT — see [LICENSE](LICENSE). Use it, modify it, sell it;
+  keep the copyright notice.
+- **Presets:** free to use on your profile with credit to Sana
+  Praesidium. Please don't resell presets or claim them as your own.
+  Commissions made with this tool are fine.
+- If a design builds on someone else's template, Janitor requires their
+  permission and credit — Export has a credit-line field for that; put
+  the credit in your visible bio text, since comments cut Janitor's
+  stylesheet.

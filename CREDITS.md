@@ -1,0 +1,31 @@
+# Credits & Courtesy
+
+- **Puppy / PuppyWasTaken** — [JAI Page Breakdown](https://rentry.co/jaielements)
+  selector map, [JAI Bio Builder](https://puppywastaken.github.io/JAI-Bio-Builder/),
+  and [Text Gradients](https://puppywastaken.github.io/puppygradients/).
+  Referenced with permission; no code, templates, or classes used — knowledge only.
+- **Tigerdropped** — [Tigerfonts](https://tigerdropped.github.io/tigerfonts/),
+  the catalog of fonts Janitor already loads; the font picker offers exactly
+  those families. No credit requirement stated; credited as courtesy.
+- **333Faerieology** — bio tutorial workflow. **Tezavrus**, credited by her as
+  her teacher.
+- **JanitorAI Code Collection** (lunaxlee, with contributors Ikyokeye,
+  Maddieismystar, Rosewing, Ursium, weirdykins, Iorveths, Oishiidesu,
+  Silverado, and Crowbirdie) — base codes free to modify and use as reference.
+- **Temani Afif** — [CSS Generators](https://css-generators.com). No credit
+  requirement stated; credited as courtesy.
+- **Google Fonts** — preview rendering only: the mock loads Janitor's font
+  families from Google Fonts so it renders the way visitors will see it.
+  Exports never import fonts; they only name families Janitor already has.
+- **Sana Praesidium** — the editor and its presets. The Vintermyr Winter
+  preset comes from her Vintermyr project, which spawned these editors.
+
+## Terms
+
+- Code is MIT-licensed (see [LICENSE](LICENSE)).
+- Presets are free to use on your profile with credit to Sana Praesidium;
+  please don't resell presets or claim them as your own. Commissions made
+  with this tool are fine.
+- Not affiliated with JanitorAI.
+- Follow-button relabeling only; this editor never hides, moves, or
+  relabels block, report, options, or navigation.

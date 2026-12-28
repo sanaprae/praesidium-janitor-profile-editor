@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <!-- JanitorAI's profile-loaded fonts, loaded here only so the mock
+         preview renders them the way visitors on Janitor will see them.
+         The exported CSS never imports fonts (url() is disabled there);
+         Janitor already has these families. Noto Sans JP/KR/SC are left
+         out: their subset stylesheet is huge, and they preview through
+         the device's own CJK face instead.
+         Every family requests the weights/italics it actually has
+         (the weight sliders run 300-900 and several elements export
+         700/800), so the mock uses real bold/italic faces instead of
+         browser-synthesized ones; single-weight display families stay
+         plain. Split into one sheet per picker group: a renamed or
+         removed family 400s its whole css2 request, and grouped sheets
+         confine that to one group instead of all 62 families. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Sans-serif -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Aldrich&family=Alegreya+Sans+SC:ital,wght@0,300;0,400;0,500;0,700;0,800;0,900;1,300;1,400;1,500;1,700;1,800;1,900&family=DM+Sans:ital,wght@0,300..900;1,300..900&family=Inter:ital,wght@0,300..900;1,300..900&family=Jua&family=Jura:wght@300..700&family=Lato:ital,wght@0,300;0,400;0,700;0,900;1,300;1,400;1,700;1,900&family=Lexend:wght@300..900&family=Mitr:wght@300;400;500;600;700&family=Montserrat:ital,wght@0,300..900;1,300..900&family=Montserrat+Alternates:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Pangolin&family=Playpen+Sans+Hebrew:wght@400..800&family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Raleway:ital,wght@0,300..900;1,300..900&family=Roboto:ital,wght@0,300..900;1,300..900&family=Roboto+Condensed:ital,wght@0,300..900;1,300..900&family=Share+Tech&display=swap" />
+    <!-- Serif + Display -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Abril+Fatface&family=Aladin&family=Berkshire+Swash&family=Cardo:ital,wght@0,400;0,700;1,400&family=Cinzel:wght@400..900&family=Crimson+Text:ital,wght@0,400;0,600;0,700;1,400;1,600;1,700&family=DM+Serif+Text:ital@0;1&family=Fraunces:ital,wght@0,300..900;1,300..900&family=Tagesschrift&family=Black+Ops+One&family=Chango&family=Cherry+Bomb+One&family=Fascinate&family=Graduate&family=Lobster&family=Monoton&family=Notable&family=Orbitron:wght@400..900&family=Pirata+One&family=Rubik+Glitch&family=Sigmar+One&display=swap" />
+    <!-- Cursive + Decorative -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@400..700&family=Oleo+Script:wght@400;700&family=Pacifico&family=Petit+Formal+Script&family=Caveat:wght@400..700&family=Caveat+Brush&family=Cinzel+Decorative:wght@400;700;900&family=Courgette&family=Grenze+Gotisch:wght@300..900&family=Jim+Nightshade&family=Lacquer&family=Rock+Salt&family=Sunshiney&display=swap" />
+    <!-- Monospace + Pixel -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400;1,700&family=Cutive+Mono&family=Special+Elite&family=DotGothic16&family=Jacquard+12&family=Jacquard+24&family=Pixelify+Sans:wght@400..700&family=Press+Start+2P&family=Silkscreen:wght@400;700&family=VT323&display=swap" />
+    <title>Praesidium Janitor Profile Editor</title>
+    <meta name="description" content="Design a JanitorAI profile page theme — presets, live mock preview, and Janitor-safe CSS export. Saves in your browser; no account." />
+    <script src="./src/main.tsx" type="module"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

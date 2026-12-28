@@ -1,0 +1,3157 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, exportBackupJson, importBackupJson, keepaliveApi } from "./storage";
+
+// Support link slot: set this to a Ko-fi (or similar) URL to show a
+// support link in the credits footer. Empty = no link shown.
+const KOFI_URL = "";
+import {
+  BIO_MAX_LENGTH,
+  DEFAULT_CONFIG,
+  DEFAULT_PREVIEW,
+  FONTS,
+  PRESETS,
+  PRESET_CATEGORIES,
+  cleanFollowLabel,
+  contrastChecks,
+  exportBioAndStyleBlock,
+  exportCss,
+  exportStyleBlock,
+  followLabelIssues,
+  isDangerousFollowLabel,
+  isSeededBio,
+  parseBioLine,
+  previewCss,
+  sanitizeConfig,
+  sanitizePreview,
+  validateBioAndStyleBlock,
+  validateCustomCss,
+  validateStyleBlock,
+  type PreviewContent,
+  type ProfileConfig,
+} from "./profile";
+
+// ------------------------------------------------------------------ types
+
+type View = "design" | "preview" | "export" | "saved";
+
+interface UiState {
+  view: View;
+  openSections: string[];
+  previewWidth: "desktop" | "phone";
+  signpostDismissed: boolean;
+  // Split view (like Praesidium): controls and preview side by side on
+  // wide windows, tabs on narrow ones. Off gives the controls the full
+  // width and the preview its own tab at any width. Persisted with the
+  // rest of the interface state.
+  splitView: boolean;
+  // Preset browser: search text, category filter, sort, starred
+  // presets, and recently applied ones (most recent first, capped).
+  presetQuery: string;
+  presetCategory: string;
+  presetSort: "grouped" | "az";
+  favoritePresets: string[];
+  recentPresets: string[];
+}
+
+const DEFAULT_UI: UiState = {
+  view: "design",
+  // Progressive disclosure: only the starting point and the most-tweaked
+  // section start open; everything else is one tap (or the jump menu).
+  openSections: ["Presets", "Bot cards"],
+  previewWidth: "desktop",
+  signpostDismissed: false,
+  splitView: true,
+  presetQuery: "",
+  presetCategory: "all",
+  presetSort: "grouped",
+  favoritePresets: [],
+  recentPresets: [],
+};
+
+// One undoable state of the design itself. Interface state (view, open
+// sections, preview width, split view) is deliberately not part of history.
+interface EditorSnapshot {
+  config: ProfileConfig;
+  preview: PreviewContent;
+  designId: number | null;
+}
+
+const HISTORY_LIMIT = 100;
+// Repeats of the same control within this window (a slider drag, color
+// picker scrub, or typing burst) merge into a single undo step.
+const COALESCE_MS = 1000;
+
+function sanitizeUi(raw: unknown): UiState {
+  if (typeof raw !== "object" || raw === null) return { ...DEFAULT_UI };
+  const r = raw as Record<string, unknown>;
+  return {
+    view: (["design", "preview", "export", "saved"] as const).includes(r.view as View)
+      ? (r.view as View)
+      : "design",
+    openSections: Array.isArray(r.openSections)
+      ? r.openSections.filter((s): s is string => typeof s === "string").slice(0, 30)
+      : [...DEFAULT_UI.openSections],
+    previewWidth: r.previewWidth === "phone" ? "phone" : "desktop",
+    signpostDismissed: r.signpostDismissed === true,
+    splitView: r.splitView !== false,
+    presetQuery: typeof r.presetQuery === "string" ? r.presetQuery.slice(0, 80) : "",
+    presetCategory: typeof r.presetCategory === "string" ? r.presetCategory : "all",
+    presetSort: r.presetSort === "az" ? "az" : "grouped",
+    favoritePresets: Array.isArray(r.favoritePresets)
+      ? r.favoritePresets.filter((s): s is string => typeof s === "string").slice(0, 60)
+      : [],
+    recentPresets: Array.isArray(r.recentPresets)
+      ? r.recentPresets.filter((s): s is string => typeof s === "string").slice(0, 8)
+      : [],
+  };
+}
+
+// ------------------------------------------------------- control primitives
+
+function Section({
+  title,
+  hint,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      id={`section-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+      className="scroll-mt-2 border-b border-[var(--border)]"
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full items-center justify-between py-3 text-left"
+      >
+        <span>
+          <span className="block text-[15px] font-semibold">{title}</span>
+          {hint && <span className="block text-xs text-[var(--dim)]">{hint}</span>}
+        </span>
+        <span aria-hidden className="text-[var(--dim)]">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && <div className="pb-4">{children}</div>}
+    </section>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="pr-3 text-sm text-[var(--dim)]">{label}</span>
+      <span className="flex items-center">{children}</span>
+    </div>
+  );
+}
+
+function ColorField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const valid = /^#[0-9a-f]{6}$/i.test(value);
+  return (
+    <Row label={label}>
+      <input
+        type="text"
+        aria-label={`${label} hex value`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="mr-2 w-[86px] px-2 py-1 font-mono text-xs"
+        spellCheck={false}
+      />
+      <input
+        type="color"
+        aria-label={`${label} color picker`}
+        value={valid ? value : "#000000"}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-9 w-11"
+      />
+    </Row>
+  );
+}
+
+function Slider({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  unit = "",
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <Row label={label}>
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-32 sm:w-40"
+      />
+      <span className="w-14 text-right font-mono text-xs text-[var(--dim)]">
+        {value}
+        {unit}
+      </span>
+    </Row>
+  );
+}
+
+function Select({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  // Flat options, or grouped ones ({ group, options }) rendered as
+  // <optgroup> so long lists (surfaces, card designs, patterns) scan
+  // by family instead of one alphabetical-ish run.
+  options: Array<[string, string] | { group: string; options: Array<[string, string]> }>;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Row label={label}>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="max-w-[210px] px-2 py-1.5 text-sm"
+      >
+        {options.map((o) =>
+          Array.isArray(o) ? (
+            <option key={o[0]} value={o[0]}>
+              {o[1]}
+            </option>
+          ) : (
+            <optgroup key={o.group} label={o.group}>
+              {o.options.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </optgroup>
+          ),
+        )}
+      </select>
+    </Row>
+  );
+}
+
+function Toggle({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <Row label={label}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={value}
+        aria-label={label}
+        onClick={() => onChange(!value)}
+        className={`relative h-7 w-12 rounded-full transition-colors ${
+          value ? "bg-[var(--accent)]" : "bg-[var(--surface-2)] border border-[var(--border)]"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-5.5 w-5.5 rounded-full bg-white transition-all ${
+            value ? "left-[24px]" : "left-[3px]"
+          }`}
+          style={{ height: 22, width: 22 }}
+        />
+      </button>
+    </Row>
+  );
+}
+
+function FontSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const groups = useMemo(() => {
+    const map = new Map<string, typeof FONTS>();
+    for (const f of FONTS) {
+      const arr = map.get(f.group) ?? [];
+      arr.push(f);
+      map.set(f.group, arr);
+    }
+    return [...map.entries()];
+  }, []);
+  return (
+    <Row label={label}>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="max-w-[210px] px-2 py-1.5 text-sm"
+        style={{ fontFamily: value }}
+      >
+        {groups.map(([group, fonts]) => (
+          <optgroup key={group} label={group}>
+            {fonts.map((f) => (
+              <option key={f.value + f.label} value={f.value} style={{ fontFamily: f.value }}>
+                {f.label}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </Row>
+  );
+}
+
+const TRANSFORM_OPTIONS: Array<[string, string]> = [
+  ["none", "As typed"],
+  ["uppercase", "UPPERCASE"],
+  ["lowercase", "lowercase"],
+  ["capitalize", "Capitalize"],
+];
+
+const SURFACE_OPTIONS: Array<
+  [string, string] | { group: string; options: Array<[string, string]> }
+> = [
+  {
+    group: "Plain",
+    options: [
+      ["solid", "Solid"],
+      ["vignette", "Vignette (inset shadow)"],
+      ["glass", "Glass (frosted, translucent)"],
+      ["framed", "Framed (double hairlines)"],
+      ["arch", "Arch (elliptical top)"],
+    ],
+  },
+  {
+    group: "Paper & objects",
+    options: [
+      ["scrapbook", "Scrapbook (hard shadow)"],
+      ["dossier", "Dossier (scanlines, dashed)"],
+      ["folder", "Manila folder (tab, ruled paper)"],
+      ["ruled", "Ruled index card"],
+      ["label", "Bottle label (parchment, double rules)"],
+      ["parchment", "Parchment (flour-dusted, cookie + cake corners)"],
+      ["clipped", "Clipped ticket (cut corners, dashed inner frame)"],
+      ["ticket", "Ticket stub (perforation, punched holes)"],
+      ["poster", "Gig poster (band, halftone, hard shadow)"],
+    ],
+  },
+  {
+    group: "Dark & horror",
+    options: [
+      ["victorian", "Victorian (double frame)"],
+      ["manor", "Manor wall (damask, brass rosettes)"],
+      ["headstone", "Headstone (arched top)"],
+      ["tombstone", "Tombstone (deep arch, moss plinth)"],
+      ["cathedral", "Cathedral (stained-glass edge)"],
+      ["stained", "Stained glass (pane strip, lead came)"],
+      ["greenhouse", "Greenhouse glass (arched panes)"],
+      ["frost", "Frost glass (snow cap, icy rim)"],
+      ["noir", "Noir (wet slate, streetlight pool)"],
+      ["brassplate", "Brass plate (rivets, gauge ring, pipe sheen)"],
+    ],
+  },
+  {
+    group: "Retro, neon & screens",
+    options: [
+      ["window", "Retro window (title bar, bevels, scanlines)"],
+      ["messenger", "Messenger window (blue-green title band, chat bubbles)"],
+      ["buddylist", "Buddy list (yellow title band, contact rows)"],
+      ["flower", "Flower messenger (green title band, petal corner)"],
+      ["terminal", "CRT terminal (phosphor scanlines)"],
+      ["vhs", "VHS tape (scanlines, tracking band)"],
+      ["jukebox", "Jukebox arch (neon tube rings, chrome)"],
+      ["neon", "Neon sign (glowing tube ring)"],
+      ["pinstripe", "Pinstripe (rocker)"],
+      ["chalk", "Chalkboard (dashed chalk edge, paint line)"],
+    ],
+  },
+];
+
+const FILTER_OPTIONS: Array<[string, string]> = [
+  ["none", "None"],
+  ["grayscale", "Grayscale"],
+  ["sepia", "Sepia"],
+  ["contrast", "Contrast"],
+  ["moody", "Moody (gray + contrast)"],
+];
+
+const SURFACE_NOTE =
+  "Surfaces are objects, not tints: Window/Folder/Poster and the messenger surfaces (Messenger/Buddy list/Flower) raise content padding to clear their title bar, tab, or band; arch surfaces (Jukebox, Stained, Greenhouse, Tombstone) do the same for the curve; object and design cards clamp the blurb to four lines and tags to two rows so the object keeps its proportions and one long description cannot stretch the row (plain solid standard cards keep the full text; the full description stays on the character page). Glass, Arch, Greenhouse, and Frost use backdrop-filter blur: not on Janitor's known disabled list, but unverified there — if Janitor strips it, the translucent panel still shows. Victorian's outer ring is a box-shadow, not outline-offset (Janitor-risk). Clipped ticket corners clip borders and box-shadows too, so depth uses a drop-shadow filter that follows the cut shape, and bot cards get a dashed inner perforation frame (washi tape, when on, takes that layer instead).";
+
+// ------------------------------------------------------------- mock preview
+
+// Description lengths deliberately vary (one line to five) so card rows
+// have uneven heights — the shelf plank under each book has to hold up
+// regardless, at desktop and phone widths.
+const SAMPLE_BOTS = [
+  { name: "The Clockwork Garden", creator: "brassandbloom", desc: "A gardener who winds the flowers each dawn.", tags: ["Fantasy", "Slow burn"], chats: "12.4k", tokens: "1,842 tokens", hue: "#5a7247" },
+  { name: "Salt & Cinder", creator: "lowtideletters", desc: "Two rival lighthouse keepers. One storm. A logbook neither of them wrote, in handwriting both of them recognize, dated three days from now.", tags: ["Mystery", "Rivals"], chats: "8.1k", tokens: "2,107 tokens", hue: "#3d5a73" },
+  { name: "A Field Guide to Vanishing", creator: "mothandmap", desc: "Catalogue what the fog takes. Do not catalogue yourself.", tags: ["Horror", "Limitless"], chats: "21.9k", tokens: "3,455 tokens", hue: "#4a3d5c" },
+  { name: "The Ninth Bell", creator: "towerkeeper", desc: "The bell rings nine times for weddings, funerals, and one other thing. The tower keeper keeps the list in a ledger bound in black calfskin, every name entered in the same careful hand for two hundred years. Your name was added this morning, in fresh ink, and the whole village is pretending not to have noticed. The keeper will not say what the ninth ringing is for. He will only ask, very politely, whether you would like to climb the tower before dark and read the earlier pages for yourself — including the page with his own name on it, dated long before he was born.", tags: ["Gothic", "Drama", "Small town", "Slow burn", "Secrets", "Horror romance", "Archive"], chats: "6.7k", tokens: "1,290 tokens", hue: "#6e4a2f" },
+  { name: "Paper Moons", creator: "inkstained", desc: "A forger of love letters falls for the one client who never sends hers.", tags: ["Romance", "Historical"], chats: "15.2k", tokens: "1,764 tokens", hue: "#7a4453" },
+  { name: "Winter Arithmetic", creator: "coldsums", desc: "Every debt is counted in firewood. Yours just came due.", tags: ["Folklore"], chats: "4.3k", tokens: "980 tokens", hue: "#44586e" },
+];
+
+function MockProfile({
+  config,
+  preview,
+  phone,
+}: {
+  config: ProfileConfig;
+  preview: PreviewContent;
+  phone: boolean;
+}) {
+  const css = useMemo(
+    () => previewCss(config, ".mock-profile", phone),
+    [config, phone],
+  );
+  const [following, setFollowing] = useState(false);
+  const initial = (preview.username.trim()[0] ?? "?").toUpperCase();
+  const bioParas = preview.bio.split(/\n\s*\n/).filter((p) => p.trim());
+  return (
+    <div
+      className={`mock-profile${phone ? " is-phone" : ""}`}
+      style={phone ? { width: 360, maxWidth: "100%", margin: "0 auto" } : undefined}
+      aria-label="Mock Janitor profile preview"
+    >
+      <style>{css}</style>
+      <div className="pp-page-background" aria-hidden style={{ position: "absolute", inset: 0 }} />
+      <header className="pp-top-bar-outer">
+        <div className="pp-top-bar">
+          <div className="pp-top-bar-logo">
+            <p className="pp-top-bar-logo-name">Janitor</p>
+            <p className="pp-top-bar-logo-sub-name">Beta</p>
+          </div>
+          <div className="pp-top-bar-search">Search characters…</div>
+          <button type="button" className="pp-top-bar-create-char" aria-label="Create character (mock)">
+            + Create
+          </button>
+          <button type="button" className="pp-top-bar-notifications-button" aria-label="Notifications (mock)">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>
+          </button>
+        </div>
+      </header>
+      <div className="mock-body">
+        <div className="pp-uc-background">
+          <div className="profile-background-box-1" aria-hidden />
+          <div className="profile-background-box-2" aria-hidden />
+          <div className="profile-background-box-3" aria-hidden />
+          <div className="profile-info-wrapper-box">
+            <div className="profile-info-hstack">
+              <div className="pp-uc-avatar-container">
+                <div className="pp-uc-avatar" style={{ background: "linear-gradient(150deg,#8a6428,#4a3220)", color: "#f3e5cf" }}>
+                  {preview.avatarUrl.trim() ? (
+                    <img src={preview.avatarUrl.trim()} alt="" />
+                  ) : (
+                    initial
+                  )}
+                </div>
+              </div>
+              <div className="profile-info-stack-inner">
+                <h2 className="pp-uc-title">{preview.username || "YourUsername"}</h2>
+                <div className="pp-uc-followers-count">
+                  <span>{preview.followers || "0"}</span> <span>followers</span>
+                </div>
+                <div className="profile-badges">
+                  <span className="profile-badge">✦ Creator</span>
+                  <span className="profile-badge">❄ Winter event</span>
+                </div>
+                <div className="pp-uc-member-since">{preview.memberSince}</div>
+              </div>
+            </div>
+            <div className="pp-uc-about-me">
+              {bioParas.length ? (
+                bioParas.map((p, i) => (
+                  <p key={i}>
+                    {p
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .map((line, j) => (
+                        <span key={j}>
+                          {j > 0 && <br />}
+                          {parseBioLine(line).map((seg, k) =>
+                            seg.href ? (
+                              <a key={k} href={seg.href} target="_blank" rel="noreferrer">
+                                {seg.text}
+                              </a>
+                            ) : (
+                              <span key={k}>{seg.text}</span>
+                            ),
+                          )}
+                        </span>
+                      ))}
+                  </p>
+                ))
+              ) : (
+                <p>Your about-me bio goes here.</p>
+              )}
+            </div>
+            <div className="mock-follow-row">
+              <button
+                type="button"
+                className="pp-uc-follow-button"
+                data-following={following ? "true" : "false"}
+                aria-pressed={following}
+                aria-label={following ? "Following (mock — tap to preview the follow state)" : "Follow (mock — tap to preview the following state)"}
+                title="Tap to preview the other state. Screen readers still announce Follow/Following."
+                onClick={() => setFollowing((f) => !f)}
+              >
+                <span className="profile-uc-follow-text">{following ? "Following" : "Follow"}</span>
+              </button>
+              <button
+                type="button"
+                className="pp-uc-options-menu"
+                aria-label="Options — block and report live here (mock)"
+                title="Options: block/report live behind this button. It always stays visible."
+              >
+                •••
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="mock-tabs" role="tablist" aria-label="Profile tabs (mock)">
+          <button type="button" role="tab" aria-selected="true" className="pp-tabs-button">
+            Characters
+          </button>
+          <button type="button" role="tab" aria-selected="false" className="pp-tabs-button">
+            Chats
+          </button>
+          <button type="button" role="tab" aria-selected="false" className="pp-tabs-button">
+            Scripts
+          </button>
+        </div>
+        <div className="pp-tabs-indicator" aria-hidden />
+
+        <div className="mock-controls">
+          <span className="pp-pg-total">
+            <strong className="pp-pg-total-count">{preview.characterCount || "0"}</strong>{" "}
+            <span className="pp-pg-total-text">characters</span>
+          </span>
+          <input
+            className="pp-fl-search-input"
+            aria-label="Search characters (mock)"
+            placeholder="Search characters…"
+            readOnly
+          />
+          <button type="button" className="pp-fl-filter-button" aria-label="Tag filters (mock)">
+            Filters
+          </button>
+          <button type="button" className="pp-fl-filter-button" aria-label="Sort by latest (mock)">
+            Latest ▾
+          </button>
+        </div>
+
+        <div className="pp-cc-list-container">
+          {SAMPLE_BOTS.map((bot) => (
+            <article
+              key={bot.name}
+              className="pp-cc-wrapper"
+              tabIndex={0}
+              aria-label={`${bot.name} (mock card — hover, tap, or tab to it to open the book)`}
+              onMouseLeave={(e) => {
+                // A clicked/tapped card keeps focus after the mouse
+                // leaves and would stay open; release it. Keyboard
+                // focus (mouse never over the card) is untouched.
+                if (document.activeElement === e.currentTarget) e.currentTarget.blur();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") e.currentTarget.blur();
+              }}
+            >
+              <div className="pp-cc-gradient-1" aria-hidden />
+              <div className="pp-cc-gradient-2" aria-hidden />
+              <div className="pp-cc-gradient-3" aria-hidden />
+              <div className="pp-cc-ribbon" aria-hidden>
+                <div className="pp-cc-ribbon-wrap">
+                  <span className="pp-cc-chats-count">{bot.chats} chats</span>
+                </div>
+              </div>
+              <div
+                className="pp-cc-avatar"
+                style={{ background: `linear-gradient(160deg, ${bot.hue}, #17110c)`, color: "#f3e5cf" }}
+                aria-hidden
+              >
+                {bot.name.replace(/^The /, "")[0]}
+              </div>
+              <h3 className="pp-cc-name">{bot.name}</h3>
+              <div className="pp-cc-creator-name">@{bot.creator}</div>
+              <div className="pp-cc-description">
+                <p>{bot.desc}</p>
+              </div>
+              <div className="pp-cc-star-line" aria-hidden>✦ ✦ ✦</div>
+              <div className="pp-cc-tags">
+                {bot.tags.map((t) =>
+                  t === "Limitless" ? (
+                    <span key={t} className="pp-tag-limitless">Limitless</span>
+                  ) : (
+                    <span key={t} className="pp-cc-tags-item">{t}</span>
+                  ),
+                )}
+              </div>
+              <div className="pp-cc-tokens-count">{bot.tokens}</div>
+            </article>
+          ))}
+        </div>
+        <div className="mock-pagination">‹ 1 · 2 · 3 ›</div>
+      </div>
+      <footer>JanitorAI mock footer — restyled, never hidden.</footer>
+      {/* Mobile bottom navigation: phone preview only, themed from the
+          header colors (.pp-mnb-*). Restyled only, never hidden. */}
+      <div className="pp-mnb-wrapper" aria-hidden>
+        <div className="pp-mnb-container">
+          <span className="pp-mnb-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" /></svg>
+            Home
+          </span>
+          <span className="pp-mnb-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+            Chats
+          </span>
+          <span className="pp-mnb-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
+            Search
+          </span>
+          <span className="pp-mnb-user-menu">{initial}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------- app
+
+export function App() {
+  const queryClient = useQueryClient();
+  const place = useQuery({ queryKey: ["place"], queryFn: () => api.getPlace({}) });
+  const designsQuery = useQuery({ queryKey: ["designs"], queryFn: () => api.listDesigns({}) });
+
+  const [config, setConfigState] = useState<ProfileConfig>(DEFAULT_CONFIG);
+  const [preview, setPreviewState] = useState<PreviewContent>(DEFAULT_PREVIEW);
+  const [ui, setUi] = useState<UiState>(DEFAULT_UI);
+  const [hydrated, setHydrated] = useState(false);
+  const [currentDesignId, setCurrentDesignIdState] = useState<number | null>(null);
+  const [notice, setNotice] = useState("");
+  const [placeSavedAt, setPlaceSavedAt] = useState<string | null>(null);
+  const [saveName, setSaveName] = useState("");
+  const [importText, setImportText] = useState("");
+  // A backup file the user picked, held until they confirm replacing
+  // everything in this browser with it.
+  const [pendingBackup, setPendingBackup] = useState<{ name: string; text: string } | null>(null);
+  const [copied, setCopied] = useState("");
+  // Janitor takes profile CSS as a <style> block inside About Me, after
+  // the bio. The export offers both replacements: style only (paste over
+  // the old <style> block, bio untouched) and bio + style (replace the
+  // whole About Me, bio included). Raw CSS stays available too.
+  const [exportFormat, setExportFormat] = useState<"bioStyle" | "style" | "raw">("style");
+
+  // ---------------------------------------------------------- undo/redo
+  // History is in-memory snapshots of the design state only. It is never
+  // persisted: the saved draft always holds the current design, and
+  // undoing edits that draft (and autosaves) like any other change.
+  // editorRef mirrors the current snapshot synchronously so commits in
+  // the same tick compose; the React states mirror it for rendering.
+  // Config/preview updates are immutable throughout, so snapshots can
+  // hold references safely.
+  const editorRef = useRef<EditorSnapshot>({
+    config: DEFAULT_CONFIG,
+    preview: DEFAULT_PREVIEW,
+    designId: null,
+  });
+  const pastRef = useRef<EditorSnapshot[]>([]);
+  const futureRef = useRef<EditorSnapshot[]>([]);
+  const burstRef = useRef<{ key: string; at: number } | null>(null);
+  const [, setHistoryVersion] = useState(0);
+  const canUndo = pastRef.current.length > 0;
+  const canRedo = futureRef.current.length > 0;
+
+  const applySnapshot = useCallback((snap: EditorSnapshot) => {
+    const prev = editorRef.current;
+    editorRef.current = snap;
+    if (snap.config !== prev.config) setConfigState(snap.config);
+    if (snap.preview !== prev.preview) setPreviewState(snap.preview);
+    if (snap.designId !== prev.designId) setCurrentDesignIdState(snap.designId);
+  }, []);
+
+  // Record one undoable change. A non-null coalesceKey merges rapid
+  // repeats of the same control into the step already on the stack;
+  // null (preset apply, load, import) always starts a fresh step, so
+  // those whole-design swaps undo in one move.
+  const commit = useCallback(
+    (next: Partial<EditorSnapshot>, coalesceKey: string | null) => {
+      const prev = editorRef.current;
+      const merged: EditorSnapshot = { ...prev, ...next };
+      if (
+        merged.config === prev.config &&
+        merged.preview === prev.preview &&
+        merged.designId === prev.designId
+      ) {
+        return;
+      }
+      const now = Date.now();
+      const burst = burstRef.current;
+      const coalesce =
+        coalesceKey !== null &&
+        burst !== null &&
+        burst.key === coalesceKey &&
+        now - burst.at < COALESCE_MS;
+      if (!coalesce) {
+        pastRef.current.push(prev);
+        if (pastRef.current.length > HISTORY_LIMIT) pastRef.current.shift();
+      }
+      futureRef.current = [];
+      burstRef.current = coalesceKey !== null ? { key: coalesceKey, at: now } : null;
+      applySnapshot(merged);
+      setHistoryVersion((v) => v + 1);
+    },
+    [applySnapshot],
+  );
+
+  const undo = useCallback(() => {
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push(editorRef.current);
+    burstRef.current = null;
+    applySnapshot(prev);
+    setHistoryVersion((v) => v + 1);
+  }, [applySnapshot]);
+
+  const redo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    pastRef.current.push(editorRef.current);
+    if (pastRef.current.length > HISTORY_LIMIT) pastRef.current.shift();
+    burstRef.current = null;
+    applySnapshot(next);
+    setHistoryVersion((v) => v + 1);
+  }, [applySnapshot]);
+
+  // Which saved design the draft points at changes on save/delete
+  // without the design itself changing — bookkeeping, not an undo step.
+  // But snapshots carry designId (so undoing a load/preset restores the
+  // pointer that went with that design), so bookkeeping must retarget
+  // history too, or undo would resurrect the old pointer: save a new
+  // design then undo an edit and the draft silently detached from the
+  // design just saved; delete the loaded design then undo and the
+  // pointer came back pointing at the deleted row. Retarget only the
+  // contiguous run of snapshots around the current one that share the
+  // old pointer — snapshots beyond a load/preset boundary belong to a
+  // different design context and keep their own pointer.
+  const setCurrentDesignId = useCallback(
+    (id: number | null) => {
+      const from = editorRef.current.designId;
+      if (from === id) return;
+      const retargetRun = (stack: EditorSnapshot[]) => {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          const snap = stack[i];
+          if (!snap || snap.designId !== from) break;
+          stack[i] = { ...snap, designId: id };
+        }
+      };
+      retargetRun(pastRef.current);
+      retargetRun(futureRef.current);
+      applySnapshot({ ...editorRef.current, designId: id });
+    },
+    [applySnapshot],
+  );
+
+  // A deleted design's id is invalid everywhere it appears in history,
+  // not just in the current run: load A, load B, delete A, undo must not
+  // restore a pointer to the deleted A.
+  const forgetDesignId = useCallback(
+    (id: number) => {
+      const scrub = (stack: EditorSnapshot[]) => {
+        for (let i = 0; i < stack.length; i++) {
+          const snap = stack[i];
+          if (snap && snap.designId === id) stack[i] = { ...snap, designId: null };
+        }
+      };
+      scrub(pastRef.current);
+      scrub(futureRef.current);
+      if (editorRef.current.designId === id) {
+        applySnapshot({ ...editorRef.current, designId: null });
+      }
+    },
+    [applySnapshot],
+  );
+
+  // Whole-config / whole-preview updates from individual fields (theme
+  // name, credit, custom CSS, preview content): coalesce by the one
+  // field that changed, so typing is a single step.
+  const setConfig = useCallback(
+    (fn: (c: ProfileConfig) => ProfileConfig) => {
+      const prev = editorRef.current.config;
+      const next = fn(prev);
+      const changed = (Object.keys(next) as Array<keyof ProfileConfig>).filter(
+        (k) => next[k] !== prev[k],
+      );
+      commit({ config: next }, changed.length === 1 ? `config:${changed[0]}` : null);
+    },
+    [commit],
+  );
+  const setPreview = useCallback(
+    (fn: (p: PreviewContent) => PreviewContent) => {
+      const prev = editorRef.current.preview;
+      const next = fn(prev);
+      const changed = (Object.keys(next) as Array<keyof PreviewContent>).filter(
+        (k) => next[k] !== prev[k],
+      );
+      commit({ preview: next }, changed.length === 1 ? `preview:${changed[0]}` : null);
+    },
+    [commit],
+  );
+
+  // Ctrl/Cmd+Z undoes, Shift+Ctrl/Cmd+Z (or Ctrl+Y) redoes. Inside a
+  // text field the browser's own text undo wins — those edits are still
+  // in history, reachable from the header buttons or after leaving the
+  // field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const isUndo = key === "z" && !e.shiftKey;
+      const isRedo = (key === "z" && e.shiftKey) || key === "y";
+      if (!isUndo && !isRedo) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "TEXTAREA" ||
+          t.isContentEditable ||
+          (t.tagName === "INPUT" &&
+            ["text", "search", "url", "email", "password", "number", "tel"].includes(
+              (t as HTMLInputElement).type,
+            )))
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (isUndo) undo();
+      else redo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undo, redo]);
+
+  const canSave = place.data?.canSave ?? false;
+  // The `${draftJson}\n${uiJson}` key last known to be saved, so
+  // autosave and the pagehide flush only write real changes.
+  // Hydration seeds it with the restored state's key (below) — seeding
+  // it with the raw stored draft instead never matched the combined
+  // key, so every load fired a redundant save 900 ms later.
+  const lastSavedRef = useRef<string>("");
+  // True when a stored draft existed but couldn't be parsed and the
+  // editor fell back to defaults. While the draft is still those
+  // untouched defaults, autosave/flush must not stamp them over the
+  // stored (possibly recoverable) draft; once the user actually edits
+  // the design, saving over it is their doing and proceeds.
+  const corruptDraftRef = useRef(false);
+  const cacheKey = place.data?.cacheKey ?? null;
+  const stateRef = useRef({ config, preview, ui, canSave, hydrated, currentDesignId, cacheKey });
+  stateRef.current = { config, preview, ui, canSave, hydrated, currentDesignId, cacheKey };
+
+  // Hydrate once from browser-local storage (draft + interface state,
+  // via ./storage). There is no server and no account: this browser is
+  // the only place the draft lives, which is why Saved offers a JSON
+  // backup. Legacy unkeyed cache entries from older builds are cleared,
+  // never read.
+  useEffect(() => {
+    if (hydrated || place.isPending) return;
+    const data = place.data;
+    let draftJson: string | null = data?.draft ?? null;
+    let uiJson: string | null = data?.uiState ?? null;
+    try {
+      localStorage.removeItem("profile-css-draft");
+      localStorage.removeItem("profile-css-ui");
+    } catch {
+      // storage blocked; nothing to clear
+    }
+    if (!draftJson && !uiJson && data?.cacheKey) {
+      try {
+        draftJson = localStorage.getItem(`profile-css-draft:${data.cacheKey}`);
+        uiJson = localStorage.getItem(`profile-css-ui:${data.cacheKey}`);
+      } catch {
+        // storage blocked; defaults it is
+      }
+    }
+    // Restoring is not an edit: set state directly and start history
+    // empty, so undo never reaches behind the draft that was loaded.
+    const restored: EditorSnapshot = {
+      config: DEFAULT_CONFIG,
+      preview: DEFAULT_PREVIEW,
+      designId: null,
+    };
+    if (draftJson) {
+      try {
+        const parsed: unknown = JSON.parse(draftJson);
+        if (typeof parsed !== "object" || parsed === null) {
+          throw new Error("stored draft is not an object");
+        }
+        const record = parsed as Record<string, unknown>;
+        restored.config = sanitizeConfig(record.config);
+        restored.preview = sanitizePreview(record.preview);
+        restored.designId = typeof record.designId === "number" ? record.designId : null;
+      } catch {
+        // Corrupt draft: start from the default, but remember a stored
+        // draft exists so autosave doesn't stamp the defaults over it
+        // (see corruptDraftRef).
+        corruptDraftRef.current = true;
+      }
+    }
+    editorRef.current = restored;
+    setConfigState(restored.config);
+    setPreviewState(restored.preview);
+    setCurrentDesignIdState(restored.designId);
+    let restoredUi: UiState = { ...DEFAULT_UI };
+    if (uiJson) {
+      try {
+        restoredUi = sanitizeUi(JSON.parse(uiJson));
+      } catch {
+        // keep default interface
+      }
+    }
+    setUi(restoredUi);
+    if (data?.updated_at) setPlaceSavedAt(data.updated_at);
+    // Seed the saved-key with the restored state exactly as the
+    // autosave effect will serialize it, so an untouched load saves
+    // nothing — and a fresh user (no stored draft at all) still gets
+    // interface-only changes saved, since their key starts at the
+    // pristine default and any toggle moves it.
+    lastSavedRef.current = `${JSON.stringify({
+      config: restored.config,
+      preview: restored.preview,
+      designId: restored.designId,
+    })}\n${JSON.stringify(restoredUi)}`;
+    setHydrated(true);
+  }, [place.isPending, place.data, hydrated]);
+
+  const draftJson = useMemo(
+    () => JSON.stringify({ config, preview, designId: currentDesignId }),
+    [config, preview, currentDesignId],
+  );
+  const uiJson = useMemo(() => JSON.stringify(ui), [ui]);
+  const pristine = useMemo(
+    () =>
+      JSON.stringify({ config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null }) ===
+      draftJson,
+    [draftJson],
+  );
+
+  // Autosave draft + interface state to browser-local storage,
+  // debounced, only when something actually changed since the last
+  // saved key. Interface-only changes save too, even while the design
+  // is still the pristine default. The one exception: untouched
+  // defaults standing in for a corrupt stored draft are never stamped
+  // over it (nor into the browser cache) until the design is edited;
+  // interface state still saves on its own in the meantime.
+  useEffect(() => {
+    if (!hydrated) return;
+    const blockedDraft = corruptDraftRef.current && pristine;
+    if (cacheKey) {
+      try {
+        if (!blockedDraft) localStorage.setItem(`profile-css-draft:${cacheKey}`, draftJson);
+        localStorage.setItem(`profile-css-ui:${cacheKey}`, uiJson);
+      } catch {
+        // cache only; storage.ts is the record
+      }
+    }
+    if (!canSave) return;
+    const key = `${draftJson}\n${uiJson}`;
+    if (key === lastSavedRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastSavedRef.current = key;
+      api
+        .savePlace(blockedDraft ? { uiState: uiJson } : { draft: draftJson, uiState: uiJson })
+        .then((r) => {
+          if (!blockedDraft) corruptDraftRef.current = false;
+          setPlaceSavedAt(r.updated_at);
+        })
+        .catch(() => {
+          // Forget the key so the pagehide flush retries this state;
+          // leave it alone if a newer save has already claimed it.
+          if (lastSavedRef.current === key) lastSavedRef.current = "";
+        });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [draftJson, uiJson, hydrated, canSave, pristine, cacheKey]);
+
+  // Flush immediately when the page hides, so the last change before
+  // leaving is durable — but only when something actually changed
+  // since the last saved key, under the same corrupt-draft guard as
+  // autosave. localStorage writes are synchronous, so they land even
+  // during pagehide.
+  useEffect(() => {
+    const flush = () => {
+      const s = stateRef.current;
+      if (!s.hydrated || !s.canSave) return;
+      const draft = JSON.stringify({
+        config: s.config,
+        preview: s.preview,
+        designId: s.currentDesignId,
+      });
+      const uiState = JSON.stringify(s.ui);
+      const key = `${draft}\n${uiState}`;
+      if (key === lastSavedRef.current) return;
+      const pristineDraft =
+        draft ===
+        JSON.stringify({ config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null });
+      const blockedDraft = corruptDraftRef.current && pristineDraft;
+      if (s.cacheKey) {
+        try {
+          if (!blockedDraft) localStorage.setItem(`profile-css-draft:${s.cacheKey}`, draft);
+          localStorage.setItem(`profile-css-ui:${s.cacheKey}`, uiState);
+        } catch {
+          // cache only; storage.ts is the record
+        }
+      }
+      const args = blockedDraft ? { uiState } : { draft, uiState };
+      const client =
+        new TextEncoder().encode(JSON.stringify(args)).length <= 60_000 ? keepaliveApi : api;
+      lastSavedRef.current = key;
+      client
+        .savePlace(args)
+        .then(() => {
+          if (!blockedDraft) corruptDraftRef.current = false;
+        })
+        .catch(() => {
+          if (lastSavedRef.current === key) lastSavedRef.current = "";
+        });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  // ------------------------------------------------------------ mutations
+  const saveDesign = useMutation({
+    mutationFn: (args: { id?: number; name: string; payload: string }) => api.saveDesign(args),
+    onSuccess: (r) => {
+      setCurrentDesignId(r.design.id);
+      setNotice(`Saved “${r.design.name}” in this browser.`);
+      queryClient.invalidateQueries({ queryKey: ["designs"] });
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't save that design."),
+  });
+  const deleteDesign = useMutation({
+    mutationFn: (id: number) => api.deleteDesign({ id }),
+    onSuccess: (r, id) => {
+      if (!r.ok) {
+        setNotice("That design was already gone from this browser.");
+        queryClient.invalidateQueries({ queryKey: ["designs"] });
+        return;
+      }
+      forgetDesignId(id);
+      setNotice("Design deleted.");
+      queryClient.invalidateQueries({ queryKey: ["designs"] });
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't delete that design."),
+  });
+
+  // -------------------------------------------------------------- helpers
+  const set = <K extends keyof ProfileConfig>(section: K, patch: Partial<ProfileConfig[K]>) => {
+    const prev = editorRef.current.config;
+    commit(
+      { config: { ...prev, [section]: { ...(prev[section] as object), ...patch } } },
+      `config:${section}.${Object.keys(patch).sort().join(",")}`,
+    );
+  };
+  const toggleSection = (title: string) =>
+    setUi((u) => ({
+      ...u,
+      openSections: u.openSections.includes(title)
+        ? u.openSections.filter((s) => s !== title)
+        : [...u.openSections, title],
+    }));
+  const sectionProps = (title: string) => ({
+    title,
+    open: ui.openSections.includes(title),
+    onToggle: () => toggleSection(title),
+  });
+
+  const css = useMemo(() => exportCss(config), [config]);
+  const styleBlock = useMemo(() => exportStyleBlock(config), [config]);
+  const bioStyleBlock = useMemo(
+    () => exportBioAndStyleBlock(config, preview.bio),
+    [config, preview.bio],
+  );
+  const seededBio = isSeededBio(preview.bio);
+  const bioEmpty = preview.bio.trim() === "";
+  const issues = useMemo(
+    () => [
+      ...validateCustomCss(config.customCss, {
+        hasGeneratedFollowLabel: [config.buttons.followLabel, config.buttons.followingLabel].some(
+          (label) => cleanFollowLabel(label) !== "" && !isDangerousFollowLabel(label),
+        ),
+      }),
+      ...followLabelIssues(config),
+    ],
+    [config],
+  );
+  const errors = issues.filter((i) => i.level === "error");
+  const warnings = issues.filter((i) => i.level === "warning");
+  // Paste simulation: would Janitor's About Me renderer apply this
+  // block whole, or cut it and print the rest as bio text?
+  const pasteCheck = useMemo(() => validateStyleBlock(styleBlock), [styleBlock]);
+  const pasteErrors = pasteCheck.issues.filter((i) => i.level === "error");
+  const bioPasteCheck = useMemo(
+    () => validateBioAndStyleBlock(bioStyleBlock),
+    [bioStyleBlock],
+  );
+  const bioPasteErrors = bioPasteCheck.issues.filter((i) => i.level === "error");
+  const contrast = useMemo(() => contrastChecks(config), [config]);
+  const contrastFails = contrast.filter((c) => c.ratio < c.minimum);
+  const exportBlocked = errors.length > 0 || pasteErrors.length > 0;
+  const bioExportBlocked = exportBlocked || bioPasteErrors.length > 0 || bioEmpty;
+
+  const copyText = async (text: string, what: string, notice?: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+      setNotice(notice ?? `${what} copied.`);
+      window.setTimeout(() => setCopied(""), 2500);
+    } catch {
+      setNotice("Copy failed — select the text and copy it manually.");
+    }
+  };
+
+  const downloadText = (text: string, filename: string, type: string, what: string) => {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    // Defer revocation: revoking synchronously after click() can
+    // interrupt the download in Safari and mobile WebViews.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice(`${what} downloaded.`);
+  };
+  const themeSlug =
+    (config.name || "profile-theme").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") ||
+    "profile-theme";
+  const downloadBioStyleBlock = () =>
+    downloadText(bioStyleBlock, `${themeSlug}-bio-and-style.txt`, "text/plain", "Bio + style");
+  const downloadStyleBlock = () =>
+    downloadText(styleBlock, `${themeSlug}-style-block.txt`, "text/plain", "<style> block");
+  const downloadCss = () => downloadText(css, `${themeSlug}.css`, "text/css", "Raw CSS");
+
+  const applyPreset = (name: string) => {
+    const p = PRESETS.find((x) => x.name === name);
+    if (!p) return;
+    const prev = editorRef.current;
+    commit(
+      {
+        config: {
+          ...structuredClone(p.config),
+          credit: prev.config.credit,
+          customCss: prev.config.customCss,
+        },
+        designId: null,
+      },
+      null,
+    );
+    setUi((u) => ({
+      ...u,
+      recentPresets: [name, ...u.recentPresets.filter((n) => n !== name)].slice(0, 8),
+    }));
+    setNotice(`Applied the ${name} preset. Your bio text, credit line, and custom CSS were kept.`);
+  };
+
+  const toggleFavoritePreset = (name: string) =>
+    setUi((u) => ({
+      ...u,
+      favoritePresets: u.favoritePresets.includes(name)
+        ? u.favoritePresets.filter((n) => n !== name)
+        : [...u.favoritePresets, name],
+    }));
+
+  const loadDesign = (id: number, payload: string, name: string) => {
+    try {
+      const parsed = JSON.parse(payload) as Record<string, unknown>;
+      commit(
+        {
+          config: sanitizeConfig(parsed.config),
+          // A saved design is a theme, not a bio: loading one must not
+          // revert the current bio text to whatever was saved with it.
+          preview: {
+            ...sanitizePreview(parsed.preview),
+            bio: editorRef.current.preview.bio,
+          },
+          designId: id,
+        },
+        null,
+      );
+      setSaveName(name);
+      setUi((u) => ({ ...u, view: "design" }));
+      setNotice(`Loaded “${name}”. Your bio text was kept.`);
+    } catch {
+      setNotice("That saved design couldn't be read.");
+    }
+  };
+
+  const downloadBackup = () =>
+    downloadText(
+      exportBackupJson(),
+      "praesidium-janitor-profile-editor-backup.json",
+      "application/json",
+      "Backup",
+    );
+
+  const pickBackupFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setPendingBackup({ name: file.name, text: await file.text() });
+    } catch {
+      setNotice("That backup file couldn't be read. Nothing was changed.");
+    }
+  };
+
+  const restoreBackup = () => {
+    if (!pendingBackup) return;
+    try {
+      const { designCount } = importBackupJson(pendingBackup.text);
+      setPendingBackup(null);
+      setNotice(
+        `Backup restored: ${designCount} saved ${designCount === 1 ? "design" : "designs"}, draft, and preferences. Reloading so the editor opens on them…`,
+      );
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (e) {
+      setPendingBackup(null);
+      setNotice(e instanceof Error ? e.message : "That backup couldn't be restored.");
+    }
+  };
+
+  const importBundle = () => {
+    try {
+      const parsed = JSON.parse(importText) as Record<string, unknown>;
+      const cfgRaw = (parsed.config ?? parsed) as unknown;
+      commit(
+        {
+          config: sanitizeConfig(cfgRaw),
+          ...(parsed.preview
+            ? {
+                preview: {
+                  ...sanitizePreview(parsed.preview),
+                  // Same as loading a design: a bundle is a theme, and
+                  // importing one must not revert the current bio.
+                  bio: editorRef.current.preview.bio,
+                },
+              }
+            : {}),
+          designId: null,
+        },
+        null,
+      );
+      setImportText("");
+      setNotice("Design bundle imported. Your bio text was kept.");
+    } catch {
+      setNotice("That doesn't look like a design bundle (JSON). Nothing was changed.");
+    }
+  };
+
+  if (!hydrated) {
+    return (
+      <div className="min-h-screen bg-[var(--bg)]">
+        <main className="px-4 py-16 text-center text-[var(--dim)]">
+          Opening your profile editor…
+        </main>
+      </div>
+    );
+  }
+
+  const phone = ui.previewWidth === "phone";
+  const views: Array<[View, string]> = [
+    ["design", "Design"],
+    ["preview", "Preview"],
+    ["export", "Export"],
+    ["saved", "Saved"],
+  ];
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
+        <div className="mx-auto flex max-w-[1500px] flex-wrap items-center px-3 py-2">
+          <span className="mr-3 hidden font-semibold lg:block">
+            Praesidium <span className="font-normal text-[var(--dim)]">Janitor Profile Editor</span>
+          </span>
+          <nav aria-label="Editor views" className="flex">
+            {views.map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={ui.view === v}
+                onClick={() => setUi((u) => ({ ...u, view: v }))}
+                className={`mr-1 rounded-lg px-3.5 py-2 text-sm font-medium ${
+                  ui.view === v
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "text-[var(--dim)] hover:text-[var(--text)]"
+                } ${v === "preview" && ui.splitView ? "lg:hidden" : ""}`}
+              >
+                {label}
+                {v === "export" && exportBlocked && (
+                  <span aria-label={`${errors.length + pasteErrors.length} export errors`} className="ml-1.5 rounded-full bg-[var(--danger)] px-1.5 text-xs text-white">
+                    {errors.length + pasteErrors.length}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+          <div className="flex items-center" role="group" aria-label="History">
+            <button
+              type="button"
+              onClick={undo}
+              disabled={!canUndo}
+              aria-label="Undo"
+              title="Undo (Ctrl/Cmd+Z)"
+              className="mr-1 flex items-center rounded-lg px-2.5 py-2 text-sm text-[var(--dim)] hover:text-[var(--text)] disabled:opacity-35 disabled:hover:text-[var(--dim)]"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M9 14 4 9l5-5" />
+                <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+              </svg>
+              <span className="ml-1 hidden md:inline">Undo</span>
+            </button>
+            <button
+              type="button"
+              onClick={redo}
+              disabled={!canRedo}
+              aria-label="Redo"
+              title="Redo (Shift+Ctrl/Cmd+Z)"
+              className="mr-1 flex items-center rounded-lg px-2.5 py-2 text-sm text-[var(--dim)] hover:text-[var(--text)] disabled:opacity-35 disabled:hover:text-[var(--dim)]"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="m15 14 5-5-5-5" />
+                <path d="M20 9H9.5A5.5 5.5 0 0 0 9.5 20H13" />
+              </svg>
+              <span className="ml-1 hidden md:inline">Redo</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            aria-pressed={ui.splitView}
+            aria-label="Split view: controls and preview side by side"
+            title={
+              ui.splitView
+                ? "Split view on: controls and preview side by side on wide windows (tabs on narrow). Turn off for full-width controls."
+                : "Split view off: controls full width, preview on its own tab. Turn on for side-by-side on wide windows."
+            }
+            onClick={() =>
+              setUi((u) => ({
+                ...u,
+                splitView: !u.splitView,
+                // Turning split on while on the Preview tab lands on
+                // Design beside the preview instead of a hidden tab.
+                view: !u.splitView && u.view === "preview" ? "design" : u.view,
+              }))
+            }
+            className={`mr-1 flex items-center rounded-lg px-2.5 py-2 text-sm ${
+              ui.splitView
+                ? "border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]"
+                : "text-[var(--dim)] hover:text-[var(--text)]"
+            }`}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M12 4v16" />
+            </svg>
+            <span className="ml-1.5">Split</span>
+          </button>
+          <span
+            className="ml-auto hidden min-w-0 truncate pl-3 text-sm text-[var(--dim)] sm:block"
+            title="Current theme"
+          >
+            {config.name || "Untitled theme"}
+          </span>
+        </div>
+      </header>
+
+      <main
+        className={`mx-auto max-w-[1500px] px-3 pb-10 ${
+          ui.splitView ? "lg:flex lg:items-start" : ""
+        }`}
+      >
+        {/* ------------------------------------------------ left panel */}
+        <div
+          className={
+            ui.splitView
+              ? `w-full shrink-0 lg:sticky lg:top-[57px] lg:max-h-[calc(100vh-57px)] lg:w-[440px] lg:overflow-y-auto lg:pr-5 ${
+                  ui.view === "preview" ? "hidden lg:block" : ""
+                }`
+              : // Split off: controls take the full width (page scroll,
+                // no sticky column); Preview is its own full-width tab.
+                `w-full ${ui.view === "preview" ? "hidden" : ""}`
+          }
+        >
+          {!ui.signpostDismissed && ui.view === "design" && (
+            <div className="mt-3 rounded-xl border border-[var(--accent)]/50 bg-[var(--surface)] p-4">
+              <div className="flex items-start justify-between">
+                <h2 className="text-[15px] font-semibold">Start here</h2>
+                <button
+                  type="button"
+                  aria-label="Dismiss start here"
+                  onClick={() => setUi((u) => ({ ...u, signpostDismissed: true }))}
+                  className="px-2 text-[var(--dim)]"
+                >
+                  ✕
+                </button>
+              </div>
+              <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-[var(--dim)]">
+                <li>Pick a preset below (search, category, ★ favorites, recent), then adjust each part of the page top to bottom. The mock profile updates live; use the <strong className="text-[var(--text)]">Jump to section</strong> menu to skip around.</li>
+                <li><strong className="text-[var(--text)]">Undo/redo</strong> are in the header (<code>Ctrl/Cmd+Z</code>, add <code>Shift</code> to redo). Applying a preset is one step back.</li>
+                <li><strong className="text-[var(--text)]">Split</strong> keeps controls and preview side by side on wide windows. Check the <strong className="text-[var(--text)]">Phone</strong> preview width (above the mock) — Janitor profiles clip badly around 576px.</li>
+                <li>In <strong className="text-[var(--text)]">Export</strong>: <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the <em>whole</em> About Me (bio included); <strong className="text-[var(--text)]">Copy style only</strong> pastes over just the old <code>&lt;style&gt;…&lt;/style&gt;</code> block. <strong className="text-[var(--text)]">Replacing the whole About Me with style only eats your bio.</strong> Full pasting instructions live in Export.</li>
+                <li>Fonts are only ones Janitor already loads. Your draft, place, favorites, and saved designs are saved in this browser — download a JSON backup from Saved to move them or keep a copy.</li>
+              </ul>
+            </div>
+          )}
+
+          {notice && (
+            <p role="status" className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--dim)] shadow-lg">
+              {notice}
+            </p>
+          )}
+
+          {ui.view === "design" || ui.view === "preview" ? (
+            <DesignPanel
+              config={config}
+              preview={preview}
+              set={set}
+              setConfig={setConfig}
+              setPreview={setPreview}
+              sectionProps={sectionProps}
+              applyPreset={applyPreset}
+              ui={ui}
+              setUi={setUi}
+              toggleFavoritePreset={toggleFavoritePreset}
+            />
+          ) : ui.view === "export" ? (
+            <div className="py-3">
+              <h2 className="text-lg font-semibold">Export profile CSS</h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Janitor keeps profile CSS inside <strong className="text-[var(--text)]">Profile Settings → About me</strong> as a <code>&lt;style&gt;</code> block after your bio. Pick the copy that matches what you are replacing:
+              </p>
+              <div className="mt-4 flex flex-wrap">
+                <button
+                  type="button"
+                  disabled={bioExportBlocked}
+                  onClick={() => {
+                    setExportFormat("bioStyle");
+                    copyText(
+                      bioStyleBlock,
+                      "Bio + style",
+                      "Bio + style copied — replace the whole About Me with it; your bio is included.",
+                    );
+                  }}
+                  className={`mb-2 mr-2 rounded-lg px-4 py-2.5 disabled:opacity-40 ${
+                    seededBio || bioEmpty
+                      ? "border border-[var(--border)] bg-[var(--surface)]"
+                      : "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+                  }`}
+                >
+                  {copied === "Bio + style" ? "Copied ✓" : "Copy bio + style (whole About me)"}
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBlocked}
+                  onClick={() => {
+                    setExportFormat("style");
+                    copyText(
+                      styleBlock,
+                      "Style only",
+                      "Style only copied — paste it over the old <style>…</style> block only. Replacing the whole About Me with this would eat your bio.",
+                    );
+                  }}
+                  className={`mb-2 mr-2 rounded-lg px-4 py-2.5 disabled:opacity-40 ${
+                    seededBio || bioEmpty
+                      ? "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+                      : "border border-[var(--border)] bg-[var(--surface)]"
+                  }`}
+                >
+                  {copied === "Style only" ? "Copied ✓" : "Copy style only (replace old style block)"}
+                </button>
+              </div>
+              <div className="mt-4">
+                <label htmlFor="export-bio" className="text-sm font-semibold">
+                  Your bio text
+                </label>
+                <p className="mt-0.5 text-sm text-[var(--dim)]">
+                  Your real About Me words. Saved in this browser with your draft, shown in
+                  the preview, and included in <strong className="text-[var(--text)]">Copy bio + style</strong> —
+                  keep it current here and a style update never has to eat it. Plain
+                  text: a blank line starts a new paragraph, a single line break stays
+                  a line break. {preview.bio.length.toLocaleString()} / {BIO_MAX_LENGTH.toLocaleString()} characters.
+                </p>
+                {seededBio && (
+                  <p className="mt-1.5 text-sm text-[var(--warn)]">
+                    ⚠ This is still the seeded sample bio. Replace it with your real
+                    bio before using Copy bio + style, or the sample is what lands on
+                    your profile. (Copy style only doesn't touch your bio either way.)
+                  </p>
+                )}
+                {bioEmpty && (
+                  <p className="mt-1.5 text-sm text-[var(--warn)]">
+                    ⚠ The bio field is empty, so Copy bio + style is off — it would
+                    replace your whole About Me with style alone. Type your bio here,
+                    or use Copy style only over the old style block.
+                  </p>
+                )}
+                <textarea
+                  id="export-bio"
+                  value={preview.bio}
+                  rows={7}
+                  maxLength={BIO_MAX_LENGTH}
+                  onChange={(e) => setPreview((p) => ({ ...p, bio: e.target.value }))}
+                  placeholder="Your about-me bio…"
+                  className="mt-1.5 w-full px-3 py-2 text-sm leading-relaxed"
+                />
+              </div>
+
+              <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                <h3 className="text-sm font-semibold">Export check</h3>
+                {pasteErrors.length === 0 ? (
+                  <p className="mt-1.5 text-sm text-[var(--ok)]">
+                    ✓ Paste check: {pasteCheck.ruleCount} rules,{" "}
+                    {pasteCheck.length.toLocaleString()} characters, one rule per line with
+                    no comments, blank lines, indented lines, or <code>*</code>/<code>~</code>{" "}
+                    characters — the shape Janitor's About Me applies whole instead of
+                    printing as bio text.
+                  </p>
+                ) : (
+                  pasteErrors.map((e, i) => (
+                    <p key={`p${i}`} className="mt-1.5 text-sm text-[var(--danger)]">⛔ {e.message}</p>
+                  ))
+                )}
+                {pasteCheck.issues
+                  .filter((i) => i.level === "warning")
+                  .map((w, i) => (
+                    <p key={`pw${i}`} className="mt-1.5 text-sm text-[var(--warn)]">⚠ {w.message}</p>
+                  ))}
+                {!bioEmpty && bioPasteErrors.length === 0 && (
+                  <p className="mt-1.5 text-sm text-[var(--ok)]">
+                    ✓ Bio + style check: {bioPasteCheck.paragraphCount}{" "}
+                    {bioPasteCheck.paragraphCount === 1 ? "bio paragraph" : "bio paragraphs"},{" "}
+                    {bioPasteCheck.length.toLocaleString()} characters all together, no
+                    blank line between the bio and the style block — safe to replace
+                    the whole About Me with.
+                  </p>
+                )}
+                {bioPasteCheck.issues
+                  .filter((issue) => issue.message.startsWith("Bio + style check"))
+                  .map((issue, i) =>
+                  issue.level === "error" ? (
+                    <p key={`bp${i}`} className="mt-1.5 text-sm text-[var(--danger)]">⛔ {issue.message}</p>
+                  ) : (
+                    <p key={`bp${i}`} className="mt-1.5 text-sm text-[var(--warn)]">⚠ {issue.message}</p>
+                  ),
+                )}
+                {errors.map((e, i) => (
+                  <p key={`e${i}`} className="mt-1.5 text-sm text-[var(--danger)]">⛔ {e.message}</p>
+                ))}
+                {warnings.map((w, i) => (
+                  <p key={`w${i}`} className="mt-1.5 text-sm text-[var(--warn)]">⚠ {w.message}</p>
+                ))}
+                {exportBlocked && (
+                  <p className="mt-2 text-sm text-[var(--dim)]">
+                    Export is blocked until the errors are fixed — they'd either be
+                    stripped by Janitor, break its malicious-CSS rules, or make About Me
+                    print the CSS as plain text.
+                  </p>
+                )}
+              </div>
+
+              {contrastFails.length > 0 && (
+                <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                  <h3 className="text-sm font-semibold">Contrast warnings</h3>
+                  {contrastFails.map((c) => (
+                    <p key={c.label} className="mt-1.5 text-sm text-[var(--warn)]">
+                      ⚠ {c.label}: {c.ratio.toFixed(2)}:1 (aim for {c.minimum}:1)
+                    </p>
+                  ))}
+                </div>
+              )}
+              {contrastFails.length === 0 && (
+                <p className="mt-4 text-sm text-[var(--ok)]">✓ All checked text pairs meet contrast minimums.</p>
+              )}
+
+              <p className="text-xs text-[var(--dim)]">
+                <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the
+                whole About Me (bio included).{" "}
+                <strong className="text-[var(--text)]">Copy style only</strong> replaces just
+                the old <code>&lt;style&gt;…&lt;/style&gt;</code> block — never the whole
+                About Me, or your bio is eaten. Raw CSS is the same stylesheet without
+                the tags.
+              </p>
+
+              <div className="mt-4">
+                <label htmlFor="theme-name" className="text-sm text-[var(--dim)]">Theme name (for your saved design and download filenames — not pasted to Janitor; comments cut its stylesheet)</label>
+                <input
+                  maxLength={120}
+                  id="theme-name"
+                  type="text"
+                  value={config.name}
+                  onChange={(e) => setConfig((c) => ({ ...c, name: e.target.value }))}
+                  className="mt-1 w-full px-3 py-2"
+                />
+              </div>
+              <div className="mt-3">
+                <label htmlFor="credit-line" className="text-sm text-[var(--dim)]">
+                  Credit line — if this builds on someone's template, name them (Janitor requires permission + credit; the style can't carry it in a comment, so put the credit in your bio text above)
+                </label>
+                <input
+                  id="credit-line"
+                  type="text"
+                  value={config.credit}
+                  onChange={(e) => setConfig((c) => ({ ...c, credit: e.target.value }))}
+                  placeholder="e.g. Based on a template by @creator, used with permission"
+                  className="mt-1 w-full px-3 py-2"
+                />
+              </div>
+
+              <h3 className="mt-5 text-[15px] font-semibold">Downloads & other formats</h3>
+              <div className="mt-2 flex flex-wrap">
+                <button
+                  type="button"
+                  disabled={bioExportBlocked}
+                  onClick={downloadBioStyleBlock}
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+                >
+                  Download bio + style
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBlocked}
+                  onClick={downloadStyleBlock}
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+                >
+                  {"Download style only"}
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBlocked}
+                  onClick={() => copyText(css, "Raw CSS")}
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+                >
+                  {copied === "Raw CSS" ? "Copied ✓" : "Copy raw CSS"}
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBlocked}
+                  onClick={downloadCss}
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+                >
+                  Download raw .css
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(
+                      JSON.stringify({ config, preview }, null, 2),
+                      "Design bundle",
+                    )
+                  }
+                  className="mb-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                >
+                  {copied === "Design bundle" ? "Copied ✓" : "Copy design bundle (JSON)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadText(
+                      JSON.stringify({ config, preview }, null, 2),
+                      `${themeSlug}-design-bundle.json`,
+                      "application/json",
+                      "Design bundle",
+                    )
+                  }
+                  className="mb-2 ml-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                >
+                  Download design bundle (JSON)
+                </button>
+              </div>
+              <details className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                <summary className="cursor-pointer text-sm font-semibold">How pasting into Janitor works (read once)</summary>
+                <h3 className="text-sm font-semibold">Where this goes on Janitor</h3>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Janitor has no separate profile CSS field — profile CSS lives{" "}
+                  <strong className="text-[var(--text)]">
+                    inside About Me as a <code>&lt;style&gt;</code> block, after your bio text
+                  </strong>
+                  . There are two copies below, and they replace different things —
+                  pick the one that matches what you're about to select on Janitor.
+                  Go to <strong className="text-[var(--text)]">Profile Settings → About me</strong>{" "}
+                  (the verified route — the <code>&lt;style&gt;</code> block survives saving there).
+                </p>
+                <div className="mt-3 space-y-3 text-sm text-[var(--dim)]">
+                  <div>
+                    <p>
+                      <strong className="text-[var(--text)]">Updating the style, keeping your bio — Copy style only.</strong>{" "}
+                      In About Me, select <em>only</em> the old{" "}
+                      <code>&lt;style&gt;…&lt;/style&gt;</code> block — from{" "}
+                      <code>&lt;style&gt;</code> through <code>&lt;/style&gt;</code>,
+                      including any CSS text an older export left printed in the bio —
+                      and paste over that selection. Leave everything above it (your bio)
+                      untouched. No old block yet? Click at the very end, right after
+                      your last bio paragraph, and paste there.
+                    </p>
+                    <p className="mt-1 text-[var(--warn)]">
+                      ⚠ Don't select-all and replace the whole About Me with style
+                      only — that eats your bio. Style only is for replacing the old
+                      style block, nothing else.
+                    </p>
+                  </div>
+                  <div>
+                    <p>
+                      <strong className="text-[var(--text)]">Replacing the whole About Me — Copy bio + style.</strong>{" "}
+                      This is your bio text from the field below (as HTML paragraphs)
+                      with the style block right after it, in one paste. Select all
+                      in About Me and paste over it; the bio comes with it, so nothing
+                      is eaten. Only use it once the bio field below holds the words
+                      you actually want on your profile.
+                    </p>
+                  </div>
+                  <p>
+                    Either way:{" "}
+                    <strong className="text-[var(--text)]">
+                      paste exactly as copied — don't add a blank line before, inside,
+                      or after the style block, and don't reformat it
+                    </strong>{" "}
+                    — Janitor reads About Me as Markdown and cuts the stylesheet at blank
+                    lines, indented lines, comments, and <code>*</code>/<code>~</code>{" "}
+                    characters, printing the rest as plain text in your bio. Both exports
+                    are already shaped to avoid all of that (one rule per line, no
+                    comments, bio paragraphs with no blank lines between them). Then
+                    Save Changes and reload your profile to see it.
+                  </p>
+                </div>
+                <p className="mt-2 text-sm text-[var(--warn)]">
+                  ⚠ Don't paste through the Edit-profile <code>&lt;/&gt;</code> source dialog —
+                  it strips <code>&lt;style&gt;</code> blocks on save, so the theme silently
+                  never applies. Because comments cut Janitor's stylesheet, the style
+                  carries no theme name or credit line — if a credit matters, put it in
+                  your bio text below and it rides along with Copy bio + style.
+                </p>
+                <p className="mt-2 text-sm text-[var(--dim)]">
+                  Raw CSS (no <code>&lt;style&gt;</code> tags) is still available below if you
+                  want the stylesheet on its own. Selectors are stable{" "}
+                  <code>.pp-*</code> / <code>.profile-*</code> labels (Puppy's JAI Page
+                  Breakdown) — they can still break if Janitor rearranges its page, but
+                  hashed <code>.css-*</code> classes break far more often, so none are used.
+                </p>
+              </details>
+
+              <div className="mt-4 flex items-center justify-between">
+                <label htmlFor="export-css" className="text-sm text-[var(--dim)]">
+                  {exportFormat === "bioStyle"
+                    ? `Ready to paste — bio + style, whole About me (${bioStyleBlock.split("\n").length - 1} lines)`
+                    : exportFormat === "style"
+                      ? `Ready to paste — style only, over the old style block (${styleBlock.split("\n").length - 1} lines)`
+                      : `Raw CSS (${css.split("\n").length - 1} lines)`}
+                </label>
+                <span className="flex flex-wrap" role="group" aria-label="Export format shown">
+                  {(
+                    [
+                      ["bioStyle", "Bio + style"],
+                      ["style", "Style only"],
+                      ["raw", "Raw CSS"],
+                    ] as const
+                  ).map(([format, label]) => (
+                    <button
+                      key={format}
+                      type="button"
+                      aria-pressed={exportFormat === format}
+                      onClick={() => setExportFormat(format)}
+                      className={`ml-1 rounded-lg px-3 py-1.5 text-sm ${
+                        exportFormat === format
+                          ? "border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]"
+                          : "text-[var(--dim)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <textarea
+                id="export-css"
+                readOnly
+                value={
+                  exportFormat === "bioStyle"
+                    ? bioStyleBlock
+                    : exportFormat === "style"
+                      ? styleBlock
+                      : css
+                }
+                rows={22}
+                className="mt-1 w-full px-3 py-2 font-mono text-xs leading-relaxed"
+                spellCheck={false}
+              />
+
+              <h3 className="mt-6 text-[15px] font-semibold">Import a design bundle</h3>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Paste a bundle copied from this editor to restore its settings.
+              </p>
+              <textarea
+                aria-label="Design bundle JSON to import"
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                rows={4}
+                className="mt-2 w-full px-3 py-2 font-mono text-xs"
+                spellCheck={false}
+                placeholder='{"config": {…}, "preview": {…}}'
+              />
+              <button
+                type="button"
+                disabled={!importText.trim()}
+                onClick={importBundle}
+                className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+              >
+                Import bundle
+              </button>
+            </div>
+          ) : (
+            <div className="py-3">
+              <h2 className="text-lg font-semibold">Saved designs</h2>
+              {!canSave && (
+                <p className="mt-2 rounded-lg bg-[var(--surface)] px-3 py-2 text-sm text-[var(--warn)]">
+                  This browser is blocking local storage, so designs can't be saved
+                  here. Your work stays in this tab — copy bio + style or a design
+                  bundle from Export to keep it.
+                </p>
+              )}
+              {canSave && (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Saved in this browser only — no account, nothing uploaded.
+                  {placeSavedAt &&
+                    ` Your place and draft last saved ${new Date(placeSavedAt).toLocaleString()}.`}
+                </p>
+              )}
+              <div className="mt-4 flex">
+                <input
+                  maxLength={120}
+                  type="text"
+                  aria-label="Design name"
+                  value={saveName}
+                  onChange={(e) => setSaveName(e.target.value)}
+                  placeholder={config.name || "Design name"}
+                  className="mr-2 min-w-0 flex-1 px-3 py-2"
+                />
+                <button
+                  type="button"
+                  disabled={!canSave || saveDesign.isPending}
+                  onClick={() =>
+                    saveDesign.mutate({
+                      id: currentDesignId ?? undefined,
+                      name: (saveName || config.name || "Untitled theme").trim(),
+                      payload: JSON.stringify({ config, preview }),
+                    })
+                  }
+                  className="rounded-lg bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] disabled:opacity-40"
+                >
+                  {currentDesignId ? "Save changes" : "Save design"}
+                </button>
+              </div>
+              {currentDesignId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentDesignId(null);
+                    setNotice("Next save will create a new design instead of updating the loaded one.");
+                  }}
+                  className="mt-2 text-sm text-[var(--dim)] underline"
+                >
+                  Save as a new design instead
+                </button>
+              )}
+              <ul className="mt-4 space-y-2">
+                {(designsQuery.data?.designs ?? []).map((d) => (
+                  <li
+                    key={d.id}
+                    className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">
+                        {d.name}
+                        {d.id === currentDesignId && (
+                          <span className="ml-2 text-xs text-[var(--accent)]">loaded</span>
+                        )}
+                      </span>
+                      <span className="block text-xs text-[var(--dim)]">
+                        Updated {new Date(d.updated_at).toLocaleString()}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => loadDesign(d.id, d.payload, d.name)}
+                      className="mr-2 rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
+                    >
+                      Load
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${d.name}`}
+                      onClick={() => deleteDesign.mutate(d.id)}
+                      className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm text-[var(--danger)]"
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {designsQuery.data && designsQuery.data.designs.length === 0 && (
+                <p className="mt-3 text-sm text-[var(--dim)]">
+                  No saved designs yet. Name this theme above and save it — it stays
+                  in this browser.
+                </p>
+              )}
+
+              <h3 className="mt-8 text-[15px] font-semibold">Backup &amp; move browsers</h3>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Everything here lives in this browser's local storage — clearing site
+                data erases it, and another browser or device starts empty. A backup
+                file holds all your saved designs, your draft, and your preferences;
+                restore it here or in any other browser running this editor.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center">
+                <button
+                  type="button"
+                  onClick={downloadBackup}
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                >
+                  Download backup (JSON)
+                </button>
+                <label className="mb-2 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5">
+                  Restore from backup…
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    aria-label="Backup JSON file to restore"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void pickBackupFile(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+              {pendingBackup && (
+                <div className="mt-2 rounded-xl border border-[var(--warn)]/60 bg-[var(--surface)] p-3">
+                  <p className="text-sm">
+                    Restore <strong>{pendingBackup.name}</strong>? It replaces the saved
+                    designs, draft, and preferences in this browser. Download a backup
+                    first if you want to keep what's here now.
+                  </p>
+                  <div className="mt-2 flex flex-wrap">
+                    <button
+                      type="button"
+                      onClick={restoreBackup}
+                      className="mb-1 mr-2 rounded-lg bg-[var(--accent)] px-4 py-2 font-semibold text-[var(--on-accent)]"
+                    >
+                      Replace everything with this backup
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingBackup(null)}
+                      className="mb-1 rounded-lg border border-[var(--border)] px-4 py-2"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* --------------------------------------------------- preview */}
+        <div
+          className={`min-w-0 flex-1 pt-3 ${
+            ui.view === "preview"
+              ? ui.splitView
+                ? "lg:pl-2"
+                : ""
+              : ui.splitView
+                ? "hidden lg:block lg:pl-2"
+                : "hidden"
+          }`}
+        >
+          <div className="flex flex-wrap items-center pb-2">
+            <span className="mr-2 text-sm font-semibold">Mock preview</span>
+            <span className="mr-2 text-xs text-[var(--dim)]">Preview width</span>
+            {(["desktop", "phone"] as const).map((w) => (
+              <button
+                key={w}
+                type="button"
+                aria-pressed={ui.previewWidth === w}
+                aria-label={`${w === "desktop" ? "Desktop" : "Phone (360px)"} preview width`}
+                onClick={() => setUi((u) => ({ ...u, previewWidth: w }))}
+                className={`mr-1 rounded-lg px-3 py-1.5 text-sm ${
+                  ui.previewWidth === w
+                    ? "border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]"
+                    : "text-[var(--dim)]"
+                }`}
+              >
+                {w === "desktop" ? "Desktop" : "Phone"}
+              </button>
+            ))}
+            <span className="text-xs text-[var(--dim)]">
+              {phone ? "360px — mobile rules applied." : "Styled by the exact CSS Export produces."}
+            </span>
+          </div>
+          <MockProfile config={config} preview={preview} phone={phone} />
+          <p className="px-1 py-2 text-xs text-[var(--dim)]">
+            Sample bots. Tap the follow button to preview its following state.
+            Options (block/report), header, notifications, and the mobile bottom
+            nav are restyled only — never hidden, moved, or relabeled.
+          </p>
+        </div>
+      </main>
+
+      <footer className="border-t border-[var(--border)]">
+        <div className="mx-auto max-w-[1500px] px-3 py-4 text-sm text-[var(--dim)]">
+          <p>
+            Praesidium Janitor Profile Editor by Sana Praesidium — the Vintermyr Winter
+            preset, and the project that spawned these editors, is where it started.
+            Not affiliated with JanitorAI. Your designs save in this browser only.
+            {KOFI_URL && (
+              <>
+                {" "}
+                <a href={KOFI_URL} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
+                  Support on Ko-fi
+                </a>
+              </>
+            )}
+          </p>
+          <details className="mt-2">
+            <summary className="cursor-pointer font-semibold text-[var(--text)]">Credits &amp; terms</summary>
+            <ul className="mt-2 list-disc space-y-1.5 pl-5">
+              <li>
+                Puppy / PuppyWasTaken —{" "}
+                <a href="https://rentry.co/jaielements" target="_blank" rel="noreferrer" className="underline">JAI Page Breakdown</a>{" "}
+                selector map,{" "}
+                <a href="https://puppywastaken.github.io/JAI-Bio-Builder/" target="_blank" rel="noreferrer" className="underline">JAI Bio Builder</a>, and{" "}
+                <a href="https://puppywastaken.github.io/puppygradients/" target="_blank" rel="noreferrer" className="underline">Text Gradients</a>.
+                Referenced with permission; no code, templates, or classes used — knowledge only.
+              </li>
+              <li>
+                Tigerdropped —{" "}
+                <a href="https://tigerdropped.github.io/tigerfonts/" target="_blank" rel="noreferrer" className="underline">Tigerfonts</a>,
+                the catalog of fonts Janitor already loads (the font picker offers exactly those).
+                No credit requirement stated; credited as courtesy.
+              </li>
+              <li>333Faerieology — bio tutorial workflow; Tezavrus, credited by her as her teacher.</li>
+              <li>
+                JanitorAI Code Collection (lunaxlee, with contributors Ikyokeye, Maddieismystar,
+                Rosewing, Ursium, weirdykins, Iorveths, Oishiidesu, Silverado, and Crowbirdie) —
+                base codes free to modify and use as reference.
+              </li>
+              <li>
+                Temani Afif —{" "}
+                <a href="https://css-generators.com" target="_blank" rel="noreferrer" className="underline">CSS Generators</a>.
+                No credit requirement stated; credited as courtesy.
+              </li>
+              <li>
+                Google Fonts — the preview loads Janitor's font families from Google Fonts so the
+                mock renders the way visitors will see it. Exports never import fonts; they only
+                name families Janitor already has.
+              </li>
+              <li>Sana Praesidium — the editor and its presets.</li>
+            </ul>
+            <p className="mt-2">
+              Terms: the code is MIT-licensed. Presets are free to use on your profile with
+              credit to Sana Praesidium; please don't resell presets or claim them as your own.
+              Commissions made with this tool are fine. If a design builds on someone else's
+              template, Janitor requires their permission and credit — the Export tab has a
+              credit-line field for that. Follow-button relabeling only; this editor never
+              hides, moves, or relabels block, report, options, or navigation.
+            </p>
+          </details>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ design panel
+
+const SECTION_GROUPS: Array<[string, string[]]> = [
+  ["Start", ["Presets"]],
+  ["Page frame", ["Page background", "Header", "Footer"]],
+  ["Profile header", ["Profile box", "Avatar", "Username", "Stats"]],
+  ["Bio & follow button", ["Bio panel", "Follow & options"]],
+  ["Characters", ["Tabs & character controls", "Bot cards"]],
+  ["Effects", ["Neon glow", "Cursor"]],
+  ["Mock content & advanced", ["Preview content", "Custom CSS"]],
+];
+const ALL_SECTIONS = SECTION_GROUPS.flatMap(([, titles]) => titles);
+
+function GroupHeading({ children }: { children: ReactNode }) {
+  return (
+    <h3 className="pt-5 pb-0.5 text-[13px] font-bold tracking-wide text-[var(--accent)]">
+      {children}
+    </h3>
+  );
+}
+
+function Subhead({ children }: { children: ReactNode }) {
+  return (
+    <h4 className="pt-3 pb-0.5 text-[13px] font-semibold text-[var(--text)]">{children}</h4>
+  );
+}
+
+// Compact preset browser: search + category dropdown + sort, starred
+// favorites and recently applied, grouped compact rows with color dots.
+// Applying is one tap on the row; the star is a separate button.
+// Serialized preset configs, computed once: isExact compares against
+// these instead of re-stringifying every preset on every render. The
+// credit/customCss the comparison preserves are spliced back in by
+// key, so only the current config stringifies per render.
+const PRESET_CONFIG_JSON = new Map<string, string>();
+
+function PresetBrowser({
+  config,
+  ui,
+  setUi,
+  applyPreset,
+  toggleFavoritePreset,
+}: {
+  config: ProfileConfig;
+  ui: UiState;
+  setUi: (fn: (u: UiState) => UiState) => void;
+  applyPreset: (name: string) => void;
+  toggleFavoritePreset: (name: string) => void;
+}) {
+  const query = ui.presetQuery.trim().toLowerCase();
+  const matches = (name: string, category: string, blurb: string) =>
+    !query ||
+    name.toLowerCase().includes(query) ||
+    category.toLowerCase().includes(query) ||
+    blurb.toLowerCase().includes(query);
+  let shown = PRESETS.filter((p) => matches(p.name, p.category, p.blurb));
+  if (ui.presetCategory === "favorites") {
+    shown = shown.filter((p) => ui.favoritePresets.includes(p.name));
+  } else if (ui.presetCategory === "recent") {
+    shown = ui.recentPresets
+      .map((n) => shown.find((p) => p.name === n))
+      .filter((p): p is (typeof PRESETS)[number] => Boolean(p));
+  } else if (ui.presetCategory !== "all") {
+    shown = shown.filter((p) => p.category === ui.presetCategory);
+  }
+  const grouped =
+    ui.presetSort === "grouped" && ui.presetCategory === "all" && !query;
+  const sorted =
+    ui.presetSort === "az" || ui.presetCategory === "favorites"
+      ? [...shown].sort((x, y) => x.name.localeCompare(y.name))
+      : shown;
+  const configJson = JSON.stringify(config);
+  const isExact = (p: (typeof PRESETS)[number]) => {
+    let base = PRESET_CONFIG_JSON.get(p.name);
+    if (base === undefined) {
+      base = JSON.stringify(p.config);
+      PRESET_CONFIG_JSON.set(p.name, base);
+    }
+    // Splice the preserved fields into the cached serialization:
+    // credit/customCss are top-level string keys in every config.
+    const withPreserved = base
+      .replace(/"credit":"(?:[^"\\]|\\.)*"/, `"credit":${JSON.stringify(config.credit)}`)
+      .replace(
+        /"customCss":"(?:[^"\\]|\\.)*"/,
+        `"customCss":${JSON.stringify(config.customCss)}`,
+      );
+    return withPreserved === configJson;
+  };
+
+  const row = (p: (typeof PRESETS)[number]) => {
+    const fav = ui.favoritePresets.includes(p.name);
+    const exact = isExact(p);
+    const edited = !exact && config.name === p.name;
+    return (
+      <li
+        key={p.name}
+        className={`flex items-start rounded-lg border px-2.5 py-2 ${
+          exact
+            ? "border-[var(--accent)] bg-[var(--surface-2)]"
+            : "border-[var(--border)] bg-[var(--surface)]"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => applyPreset(p.name)}
+          aria-label={`Apply ${p.name} preset`}
+          className="min-w-0 flex-1 text-left"
+        >
+          <span className="flex flex-wrap items-center">
+            <span className="flex items-center" aria-hidden>
+              {[p.config.page.bg1, p.config.box.bg1, p.config.buttons.followBg1, p.config.username.grad2].map(
+                (col, i) => (
+                  <span
+                    key={i}
+                    className="mr-1 inline-block h-3 w-3 rounded-full border border-black/30"
+                    style={{ background: col }}
+                  />
+                ),
+              )}
+            </span>
+            <span className="font-semibold">{p.name}</span>
+            {exact && (
+              <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-semibold text-[var(--on-accent)]">
+                applied
+              </span>
+            )}
+            {edited && (
+              <span className="ml-2 rounded-full border border-[var(--border)] px-1.5 text-[11px] text-[var(--dim)]">
+                edited since applying
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 line-clamp-2 block text-xs leading-snug text-[var(--dim)]">
+            {p.blurb}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => toggleFavoritePreset(p.name)}
+          aria-pressed={fav}
+          aria-label={fav ? `Remove ${p.name} from favorites` : `Star ${p.name} as a favorite`}
+          title={fav ? "Remove from favorites" : "Star as favorite"}
+          className={`ml-1 shrink-0 rounded-lg px-2 py-1 text-base ${
+            fav ? "text-[var(--accent)]" : "text-[var(--dim)]"
+          }`}
+        >
+          {fav ? "★" : "☆"}
+        </button>
+      </li>
+    );
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center">
+        <input
+          type="search"
+          aria-label="Search presets"
+          value={ui.presetQuery}
+          onChange={(e) => setUi((u) => ({ ...u, presetQuery: e.target.value }))}
+          placeholder="Search presets… (e.g. gears, polaroid, neon)"
+          className="mb-2 mr-2 min-w-[180px] flex-1 px-3 py-2 text-sm"
+        />
+        <select
+          aria-label="Preset category"
+          value={ui.presetCategory}
+          onChange={(e) => setUi((u) => ({ ...u, presetCategory: e.target.value }))}
+          className="mb-2 mr-2 px-2 py-2 text-sm"
+        >
+          <option value="all">All categories ({PRESETS.length})</option>
+          <option value="favorites">★ Favorites ({ui.favoritePresets.length})</option>
+          <option value="recent">Recently applied ({ui.recentPresets.length})</option>
+          {PRESET_CATEGORIES.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat} ({PRESETS.filter((p) => p.category === cat).length})
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Preset sort"
+          value={ui.presetSort}
+          onChange={(e) =>
+            setUi((u) => ({ ...u, presetSort: e.target.value === "az" ? "az" : "grouped" }))
+          }
+          className="mb-2 px-2 py-2 text-sm"
+        >
+          <option value="grouped">Grouped by category</option>
+          <option value="az">A–Z</option>
+        </select>
+      </div>
+      <p className="pb-2 text-xs text-[var(--dim)]" role="status">
+        {shown.length} of {PRESETS.length} presets
+        {query ? ` matching “${ui.presetQuery.trim()}”` : ""}. Tap a preset to apply it;
+        your bio text, credit line, and custom CSS are kept, and undo brings the
+        previous look back.
+      </p>
+      {shown.length === 0 ? (
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-sm text-[var(--dim)]">
+          {ui.presetCategory === "favorites" && !query
+            ? "No favorites yet — tap ☆ on any preset to star it here."
+            : ui.presetCategory === "recent" && !query
+              ? "Nothing applied yet in this editor — presets you apply land here."
+              : "No presets match that search."}
+          {(query || ui.presetCategory !== "all") && (
+            <button
+              type="button"
+              onClick={() => setUi((u) => ({ ...u, presetQuery: "", presetCategory: "all" }))}
+              className="ml-2 text-[var(--accent)] underline"
+            >
+              Show all presets
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="max-h-[540px] overflow-y-auto pr-1">
+          {grouped ? (
+            PRESET_CATEGORIES.map((cat) => {
+              const inCat = shown.filter((p) => p.category === cat);
+              if (!inCat.length) return null;
+              return (
+                <div key={cat}>
+                  <h4 className="pt-3 pb-1.5 text-[13px] font-bold text-[var(--accent)]">
+                    {cat} <span className="font-normal text-[var(--dim)]">({inCat.length})</span>
+                  </h4>
+                  <ul className="space-y-1.5">{inCat.map(row)}</ul>
+                </div>
+              );
+            })
+          ) : (
+            <ul className="space-y-1.5">{sorted.map(row)}</ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DesignPanel({
+  config: c,
+  preview,
+  set,
+  setConfig,
+  setPreview,
+  sectionProps,
+  applyPreset,
+  ui,
+  setUi,
+  toggleFavoritePreset,
+}: {
+  config: ProfileConfig;
+  preview: PreviewContent;
+  set: <K extends keyof ProfileConfig>(section: K, patch: Partial<ProfileConfig[K]>) => void;
+  setConfig: (fn: (c: ProfileConfig) => ProfileConfig) => void;
+  setPreview: (fn: (p: PreviewContent) => PreviewContent) => void;
+  sectionProps: (title: string) => { title: string; open: boolean; onToggle: () => void };
+  applyPreset: (name: string) => void;
+  ui: UiState;
+  setUi: (fn: (u: UiState) => UiState) => void;
+  toggleFavoritePreset: (name: string) => void;
+}) {
+  const jumpTo = (title: string) => {
+    if (!title) return;
+    setUi((u) => ({
+      ...u,
+      openSections: u.openSections.includes(title)
+        ? u.openSections
+        : [...u.openSections, title],
+    }));
+    window.setTimeout(() => {
+      document
+        .getElementById(`section-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+  };
+  return (
+    <div>
+      <div className="flex flex-wrap items-center pt-3">
+        <label htmlFor="jump-to-section" className="mr-2 text-sm text-[var(--dim)]">
+          Jump to section
+        </label>
+        <select
+          id="jump-to-section"
+          aria-label="Jump to section"
+          value=""
+          onChange={(e) => jumpTo(e.target.value)}
+          className="mr-2 px-2 py-1.5 text-sm"
+        >
+          <option value="">Choose…</option>
+          {SECTION_GROUPS.map(([group, titles]) => (
+            <optgroup key={group} label={group}>
+              {titles.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => setUi((u) => ({ ...u, openSections: ["Presets"] }))}
+          className="mr-2 text-sm text-[var(--dim)] underline"
+        >
+          Collapse all
+        </button>
+        <button
+          type="button"
+          onClick={() => setUi((u) => ({ ...u, openSections: [...ALL_SECTIONS] }))}
+          className="text-sm text-[var(--dim)] underline"
+        >
+          Expand all
+        </button>
+      </div>
+      <GroupHeading>Start</GroupHeading>
+      <Section {...sectionProps("Presets")} hint="Complete looks, organized by category">
+        <PresetBrowser
+          config={c}
+          ui={ui}
+          setUi={setUi}
+          applyPreset={applyPreset}
+          toggleFavoritePreset={toggleFavoritePreset}
+        />
+      </Section>
+
+      <GroupHeading>Page frame</GroupHeading>
+      <Section {...sectionProps("Page background")} hint="body and .pp-page-background">
+        <Select label="Background type" value={c.page.bgType}
+          options={[["solid", "Solid"], ["gradient", "Gradient"], ["pattern", "Pattern over gradient"]]}
+          onChange={(v) => set("page", { bgType: v })} />
+        <ColorField label="Color 1" value={c.page.bg1} onChange={(v) => set("page", { bg1: v })} />
+        {c.page.bgType !== "solid" && (
+          <>
+            <ColorField label="Color 2" value={c.page.bg2} onChange={(v) => set("page", { bg2: v })} />
+            <ColorField label="Color 3" value={c.page.bg3} onChange={(v) => set("page", { bg3: v })} />
+            <Slider label="Gradient angle" value={c.page.angle} min={0} max={360} unit="°"
+              onChange={(v) => set("page", { angle: v })} />
+          </>
+        )}
+        {c.page.bgType === "pattern" && (
+          <>
+            <Select label="Pattern" value={c.page.pattern}
+              options={[
+              { group: "Texture", options: [["dots", "Dots"], ["halftone", "Halftone dots"], ["grid", "Grid (24px)"], ["cork", "Cork board"], ["static", "VHS static"], ["crt", "CRT scanlines"], ["grille", "Speaker grille dots"], ["vignette", "Vignette (dark edges)"]] },
+              { group: "Paper & cloth", options: [["gingham", "Gingham"], ["flour-gingham", "Flour-dusted gingham"], ["damask", "Damask wallpaper"], ["wood", "Wood planks"], ["checker", "Checkerboard floor"], ["tent", "Circus tent stripes"], ["stripes", "Diagonal stripes"], ["hazard", "Hazard stripes"], ["pinstripe-v", "Vertical pinstripe"], ["blinds", "Venetian blinds (soft)"]] },
+              { group: "Nature & sky", options: [["stars", "Stars"], ["snow", "Falling snow"], ["rain", "Rain streaks"], ["reeds", "Reed stalks"], ["waves", "Lake wave rows"], ["fog", "Fog bands + moon"], ["panes", "Greenhouse panes"], ["lightpools", "Stained-glass light pools"]] },
+              { group: "Machines & posters", options: [["gears", "Gear train (brass rings, spokes, pipes)"], ["rays", "Poster sunburst rays"]] },
+            ]}
+              onChange={(v) => set("page", { pattern: v })} />
+            <ColorField label="Pattern color" value={c.page.patternColor}
+              onChange={(v) => set("page", { patternColor: v })} />
+            <Slider label="Pattern opacity" value={c.page.patternOpacity} min={0} max={100} unit="%"
+              onChange={(v) => set("page", { patternOpacity: v })} />
+          </>
+        )}
+        <ColorField label="Page text" value={c.page.textColor} onChange={(v) => set("page", { textColor: v })} />
+        <ColorField label="Links" value={c.page.linkColor} onChange={(v) => set("page", { linkColor: v })} />
+        <FontSelect label="Page font" value={c.page.font} onChange={(v) => set("page", { font: v })} />
+        <Toggle label="Selection colors" value={c.page.selection}
+          onChange={(v) => set("page", { selection: v })} />
+        {c.page.selection && (
+          <>
+            <ColorField label="Selection background" value={c.page.selectionBg}
+              onChange={(v) => set("page", { selectionBg: v })} />
+            <ColorField label="Selection text" value={c.page.selectionText}
+              onChange={(v) => set("page", { selectionText: v })} />
+          </>
+        )}
+        <Toggle label="Custom scrollbar" value={c.page.scrollbar}
+          onChange={(v) => set("page", { scrollbar: v })} />
+        {c.page.scrollbar && (
+          <>
+            <ColorField label="Scrollbar thumb" value={c.page.scrollbarThumb}
+              onChange={(v) => set("page", { scrollbarThumb: v })} />
+            <ColorField label="Scrollbar track" value={c.page.scrollbarTrack}
+              onChange={(v) => set("page", { scrollbarTrack: v })} />
+          </>
+        )}
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          Background images can't be loaded — url() is disabled on Janitor — so patterns
+          are pure gradients. A custom scrollbar can't be scoped to your profile:
+          ::-webkit-scrollbar restyles the whole page for every visitor, and Janitor
+          may strip it. Off unless you turn it on.
+        </p>
+      </Section>
+
+      <Section {...sectionProps("Header")} hint=".pp-top-bar + mobile bottom nav (.pp-mnb-*) — navigation, restyled only">
+        <Select label="Header chrome" value={c.header.chrome}
+          options={[["none", "None"], ["window", "Retro window (bevels + taskbar footer)"], ["neon", "Neon tube line"], ["marquee", "Marquee bulbs"], ["tent", "Tent stripes"], ["frost", "Snow line"], ["wood", "Wood planks"], ["frosting", "Frosting scallops"]]}
+          onChange={(v) => set("header", { chrome: v })} />
+        <ColorField label="Background 1" value={c.header.bg1} onChange={(v) => set("header", { bg1: v })} />
+        <ColorField label="Background 2" value={c.header.bg2} onChange={(v) => set("header", { bg2: v })} />
+        <Slider label="Gradient angle" value={c.header.angle} min={0} max={360} unit="°"
+          onChange={(v) => set("header", { angle: v })} />
+        <ColorField label="Text & icons" value={c.header.textColor} onChange={(v) => set("header", { textColor: v })} />
+        <ColorField label="Logo text" value={c.header.logoColor} onChange={(v) => set("header", { logoColor: v })} />
+        <ColorField label="Logo sub-text" value={c.header.logoSubColor} onChange={(v) => set("header", { logoSubColor: v })} />
+        <ColorField label="Border" value={c.header.borderColor} onChange={(v) => set("header", { borderColor: v })} />
+        <ColorField label="Search background" value={c.header.searchBg} onChange={(v) => set("header", { searchBg: v })} />
+        <ColorField label="Search text" value={c.header.searchText} onChange={(v) => set("header", { searchText: v })} />
+        <ColorField label="Create button" value={c.header.createBg} onChange={(v) => set("header", { createBg: v })} />
+        <ColorField label="Create button text" value={c.header.createText} onChange={(v) => set("header", { createText: v })} />
+      </Section>
+
+      <Section {...sectionProps("Footer")} hint="Restyled only">
+        <ColorField label="Background" value={c.footer.bg} onChange={(v) => set("footer", { bg: v })} />
+        <ColorField label="Text" value={c.footer.textColor} onChange={(v) => set("footer", { textColor: v })} />
+        <ColorField label="Border" value={c.footer.borderColor} onChange={(v) => set("footer", { borderColor: v })} />
+      </Section>
+
+      <GroupHeading>Profile header</GroupHeading>
+      <Section {...sectionProps("Profile box")} hint=".pp-uc-background">
+        <Select label="Panel surface" value={c.box.surface} options={SURFACE_OPTIONS}
+          onChange={(v) => set("box", { surface: v })} />
+        <Select label="Ambient animation" value={c.box.ambient}
+          options={[["none", "None"], ["flicker", "Candle flicker"], ["pulse", "Glow pulse"], ["blink", "REC blink (by name)"], ["cursor", "Blinking block cursor (by name)"]]}
+          onChange={(v) => set("box", { ambient: v })} />
+        <ColorField label="Background 1" value={c.box.bg1} onChange={(v) => set("box", { bg1: v })} />
+        <ColorField label="Background 2" value={c.box.bg2} onChange={(v) => set("box", { bg2: v })} />
+        <Slider label="Gradient angle" value={c.box.angle} min={0} max={360} unit="°"
+          onChange={(v) => set("box", { angle: v })} />
+        <ColorField label="Border" value={c.box.borderColor} onChange={(v) => set("box", { borderColor: v })} />
+        <ColorField label="Box text" value={c.box.textColor} onChange={(v) => set("box", { textColor: v })} />
+        <Slider label="Border width" value={c.box.borderWidth} min={0} max={6} unit="px"
+          onChange={(v) => set("box", { borderWidth: v })} />
+        <Slider label="Corner radius" value={c.box.radius} min={0} max={40} unit="px"
+          onChange={(v) => set("box", { radius: v })} />
+        <ColorField label="Shadow color" value={c.box.shadowColor} onChange={(v) => set("box", { shadowColor: v })} />
+        <Slider label="Shadow opacity" value={c.box.shadowOpacity} min={0} max={100} unit="%"
+          onChange={(v) => set("box", { shadowOpacity: v })} />
+        <Slider label="Shadow blur" value={c.box.shadowBlur} min={0} max={80} unit="px"
+          onChange={(v) => set("box", { shadowBlur: v })} />
+        <Slider label="Shadow drop" value={c.box.shadowY} min={-10} max={40} unit="px"
+          onChange={(v) => set("box", { shadowY: v })} />
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          {SURFACE_NOTE} Ambient animation uses @keyframes — verified live on
+          Janitor (the REC blink runs; keyframes are not stripped). Without
+          them the panel would simply sit still, and reduced-motion visitors
+          get no animation either way.
+        </p>
+      </Section>
+
+      <Section {...sectionProps("Avatar")} hint=".pp-uc-avatar frame">
+        <Select label="Shape" value={c.avatar.shape}
+          options={[["circle", "Circle"], ["oval", "Oval portrait"], ["rounded", "Rounded square"], ["square", "Square"], ["arch", "Arch"]]}
+          onChange={(v) => set("avatar", { shape: v })} />
+        <Slider label="Size" value={c.avatar.size} min={64} max={180} unit="px"
+          onChange={(v) => set("avatar", { size: v })} />
+        <Slider label="Frame width" value={c.avatar.borderWidth} min={0} max={10} unit="px"
+          onChange={(v) => set("avatar", { borderWidth: v })} />
+        <ColorField label="Frame color" value={c.avatar.borderColor} onChange={(v) => set("avatar", { borderColor: v })} />
+        <Select label="Frame style" value={c.avatar.borderStyle}
+          options={[["solid", "Solid"], ["double", "Double"], ["dashed", "Dashed"], ["dotted", "Dotted"]]}
+          onChange={(v) => set("avatar", { borderStyle: v })} />
+        <ColorField label="Glow color" value={c.avatar.glowColor} onChange={(v) => set("avatar", { glowColor: v })} />
+        <Slider label="Glow" value={c.avatar.glowBlur} min={0} max={48} unit="px"
+          onChange={(v) => set("avatar", { glowBlur: v })} />
+        <Select label="Image filter" value={c.avatar.imageFilter} options={FILTER_OPTIONS}
+          onChange={(v) => set("avatar", { imageFilter: v })} />
+        {c.avatar.imageFilter !== "none" && (
+          <p className="pt-1 text-xs text-[var(--dim)]">Hovering the avatar restores full color.</p>
+        )}
+      </Section>
+
+      <Section {...sectionProps("Username")} hint=".pp-uc-title">
+        <FontSelect label="Font" value={c.username.font} onChange={(v) => set("username", { font: v })} />
+        <Slider label="Size" value={c.username.size} min={18} max={56} unit="px"
+          onChange={(v) => set("username", { size: v })} />
+        <Slider label="Weight" value={c.username.weight} min={300} max={900} step={100}
+          onChange={(v) => set("username", { weight: v })} />
+        <Slider label="Letter spacing" value={c.username.spacing} min={-10} max={80}
+          onChange={(v) => set("username", { spacing: v })} />
+        <Select label="Case" value={c.username.transform} options={TRANSFORM_OPTIONS}
+          onChange={(v) => set("username", { transform: v })} />
+        <Toggle label="Italic" value={c.username.italic} onChange={(v) => set("username", { italic: v })} />
+        <Toggle label="Rule under name" value={c.username.bottomRule}
+          onChange={(v) => set("username", { bottomRule: v })} />
+        {c.username.bottomRule && (
+          <>
+            <Select label="Rule style" value={c.username.ruleStyle}
+              options={[["single", "Single line"], ["double", "Double line"]]}
+              onChange={(v) => set("username", { ruleStyle: v })} />
+            <ColorField label="Rule color" value={c.username.ruleColor}
+              onChange={(v) => set("username", { ruleColor: v })} />
+          </>
+        )}
+        <Select label="Text effect" value={c.username.effect}
+          options={[["none", "Plain"], ["engraved", "Engraved"], ["neon", "Neon glow"], ["foil", "Gold foil gradient"]]}
+          onChange={(v) => set("username", { effect: v, colorMode: v === "foil" ? "gradient" : "solid" })} />
+        <Select label="Hover effect" value={c.username.hoverEffect}
+          options={[["none", "None"], ["chromatic", "Chromatic split (spooky)"], ["crooked", "Crooked tilt"]]}
+          onChange={(v) => set("username", { hoverEffect: v })} />
+        {c.username.effect !== "foil" ? (
+          <>
+            <ColorField label="Color" value={c.username.color} onChange={(v) => set("username", { color: v })} />
+            <ColorField label="Glow color" value={c.username.glowColor} onChange={(v) => set("username", { glowColor: v })} />
+            <Slider label="Glow" value={c.username.glowBlur} min={0} max={32} unit="px"
+              onChange={(v) => set("username", { glowBlur: v })} />
+          </>
+        ) : (
+          <>
+            <ColorField label="Gradient start" value={c.username.grad1} onChange={(v) => set("username", { grad1: v })} />
+            <ColorField label="Gradient middle" value={c.username.grad2} onChange={(v) => set("username", { grad2: v })} />
+            <Toggle label="Third gradient color" value={c.username.useGrad3}
+              onChange={(v) => set("username", { useGrad3: v })} />
+            {c.username.useGrad3 && (
+              <ColorField label="Gradient end" value={c.username.grad3} onChange={(v) => set("username", { grad3: v })} />
+            )}
+            <Slider label="Gradient angle" value={c.username.gradAngle} min={0} max={360} unit="°"
+              onChange={(v) => set("username", { gradAngle: v })} />
+            <Toggle label="Animate gradient (shine)" value={c.username.animate}
+              onChange={(v) => set("username", { animate: v })} />
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              Foil is gradient text with a solid fallback color (the middle
+              gradient color) where background-clip is unsupported. Animation
+              respects prefers-reduced-motion in the export; @keyframes are
+              verified live on Janitor (the REC blink runs).
+            </p>
+          </>
+        )}
+      </Section>
+
+      <Section {...sectionProps("Stats")} hint="Followers and member-since — restyled, never hidden">
+        <FontSelect label="Font" value={c.stats.font} onChange={(v) => set("stats", { font: v })} />
+        <Slider label="Size" value={c.stats.size} min={11} max={22} unit="px"
+          onChange={(v) => set("stats", { size: v })} />
+        <ColorField label="Label color" value={c.stats.color} onChange={(v) => set("stats", { color: v })} />
+        <ColorField label="Number color" value={c.stats.numberColor} onChange={(v) => set("stats", { numberColor: v })} />
+        <ColorField label="Member-since color" value={c.stats.memberColor} onChange={(v) => set("stats", { memberColor: v })} />
+      </Section>
+
+      <GroupHeading>Bio & follow button</GroupHeading>
+      <Section {...sectionProps("Bio panel")} hint=".pp-uc-about-me">
+        <Select label="Panel surface" value={c.bio.surface} options={SURFACE_OPTIONS}
+          onChange={(v) => set("bio", { surface: v })} />
+        <ColorField label="Background" value={c.bio.bg} onChange={(v) => set("bio", { bg: v })} />
+        <Slider label="Background opacity" value={c.bio.bgOpacity} min={0} max={100} unit="%"
+          onChange={(v) => set("bio", { bgOpacity: v })} />
+        <ColorField label="Border" value={c.bio.borderColor} onChange={(v) => set("bio", { borderColor: v })} />
+        <Slider label="Border width" value={c.bio.borderWidth} min={0} max={6} unit="px"
+          onChange={(v) => set("bio", { borderWidth: v })} />
+        <Slider label="Corner radius" value={c.bio.radius} min={0} max={36} unit="px"
+          onChange={(v) => set("bio", { radius: v })} />
+        <Slider label="Padding" value={c.bio.padding} min={8} max={44} unit="px"
+          onChange={(v) => set("bio", { padding: v })} />
+        <ColorField label="Text" value={c.bio.textColor} onChange={(v) => set("bio", { textColor: v })} />
+        <FontSelect label="Font" value={c.bio.font} onChange={(v) => set("bio", { font: v })} />
+        <Slider label="Text size" value={c.bio.size} min={13} max={22} unit="px"
+          onChange={(v) => set("bio", { size: v })} />
+        <Slider label="Line height" value={c.bio.lineHeight} min={120} max={220} unit="%"
+          onChange={(v) => set("bio", { lineHeight: v })} />
+        <ColorField label="Links" value={c.bio.linkColor} onChange={(v) => set("bio", { linkColor: v })} />
+        <Toggle label="Drop cap" value={c.bio.dropCap}
+          onChange={(v) => set("bio", { dropCap: v })} />
+        {c.bio.dropCap && (
+          <>
+            <Slider label="Drop cap size" value={c.bio.dropCapSize} min={28} max={80} unit="px"
+              onChange={(v) => set("bio", { dropCapSize: v })} />
+            <ColorField label="Drop cap color" value={c.bio.dropCapColor}
+              onChange={(v) => set("bio", { dropCapColor: v })} />
+            <FontSelect label="Drop cap font" value={c.bio.dropCapFont}
+              onChange={(v) => set("bio", { dropCapFont: v })} />
+          </>
+        )}
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          The drop cap takes the first letter of the first bio paragraph.
+          Dossier sets the bio in Courier Prime mono; Victorian tilts bio links
+          crooked on hover. {SURFACE_NOTE}
+        </p>
+      </Section>
+
+      <Section {...sectionProps("Follow & options")} hint="Follow may be relabeled; block/report stay locked">
+        <Row label="Follow label">
+          <input
+            type="text"
+            aria-label="Follow button label"
+            value={c.buttons.followLabel}
+            maxLength={40}
+            placeholder="Follow"
+            onChange={(e) => set("buttons", { followLabel: e.target.value })}
+            className="w-44 px-2 py-1.5 text-sm"
+          />
+        </Row>
+        <Row label="Following label">
+          <input
+            type="text"
+            aria-label="Following button label"
+            value={c.buttons.followingLabel}
+            maxLength={40}
+            placeholder="Following"
+            onChange={(e) => set("buttons", { followingLabel: e.target.value })}
+            className="w-44 px-2 py-1.5 text-sm"
+          />
+        </Row>
+        {(c.buttons.followLabel || c.buttons.followingLabel) && (
+          <div className="flex justify-end pb-1">
+            <button
+              type="button"
+              onClick={() => set("buttons", { followLabel: "", followingLabel: "" })}
+              className="text-sm text-[var(--dim)] underline"
+            >
+              Reset to Follow / Following
+            </button>
+          </div>
+        )}
+        <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+          Leave a label blank to keep Janitor's word for that state. Relabeling is
+          visual only — screen readers still announce “Follow” / “Following”, so
+          pick words that still read as following someone. Tap the mock follow
+          button to preview both states.
+        </p>
+        <ColorField label="Follow background 1" value={c.buttons.followBg1} onChange={(v) => set("buttons", { followBg1: v })} />
+        <ColorField label="Follow background 2" value={c.buttons.followBg2} onChange={(v) => set("buttons", { followBg2: v })} />
+        <Slider label="Gradient angle" value={c.buttons.angle} min={0} max={360} unit="°"
+          onChange={(v) => set("buttons", { angle: v })} />
+        <ColorField label="Follow text" value={c.buttons.textColor} onChange={(v) => set("buttons", { textColor: v })} />
+        <ColorField label="Follow border" value={c.buttons.borderColor} onChange={(v) => set("buttons", { borderColor: v })} />
+        <Slider label="Border width" value={c.buttons.borderWidth} min={0} max={5} unit="px"
+          onChange={(v) => set("buttons", { borderWidth: v })} />
+        <Slider label="Corner radius" value={c.buttons.radius} min={0} max={999} unit="px"
+          onChange={(v) => set("buttons", { radius: v })} />
+        <FontSelect label="Font" value={c.buttons.font} onChange={(v) => set("buttons", { font: v })} />
+        <Slider label="Text size" value={c.buttons.size} min={12} max={22} unit="px"
+          onChange={(v) => set("buttons", { size: v })} />
+        <Slider label="Weight" value={c.buttons.weight} min={300} max={900} step={100}
+          onChange={(v) => set("buttons", { weight: v })} />
+        <Slider label="Letter spacing" value={c.buttons.spacing} min={0} max={60}
+          onChange={(v) => set("buttons", { spacing: v })} />
+        <Select label="Case" value={c.buttons.transform} options={TRANSFORM_OPTIONS}
+          onChange={(v) => set("buttons", { transform: v })} />
+        <Toggle label="Hover lift" value={c.buttons.hoverLift} onChange={(v) => set("buttons", { hoverLift: v })} />
+        <Toggle label="Glossy follow button" value={c.buttons.gloss} onChange={(v) => set("buttons", { gloss: v })} />
+        <ColorField label="Options background" value={c.buttons.optionsBg} onChange={(v) => set("buttons", { optionsBg: v })} />
+        <ColorField label="Options dots" value={c.buttons.optionsText} onChange={(v) => set("buttons", { optionsText: v })} />
+        <ColorField label="Options border" value={c.buttons.optionsBorder} onChange={(v) => set("buttons", { optionsBorder: v })} />
+        <p className="pt-1 text-xs text-[var(--dim)]">
+          Block and report live behind the options (•••) button. There's no control
+          here to hide, move, or relabel options, block, or report — that's
+          Janitor's malicious-CSS ban, and the custom CSS checker blocks it too.
+          The follow label also can't impersonate block/report wording.
+        </p>
+      </Section>
+
+      <GroupHeading>Characters</GroupHeading>
+      <Section {...sectionProps("Tabs & character controls")} hint=".pp-tabs-button, search, filters, count badge">
+        <ColorField label="Tab background" value={c.tabs.bg} onChange={(v) => set("tabs", { bg: v })} />
+        <ColorField label="Tab text" value={c.tabs.textColor} onChange={(v) => set("tabs", { textColor: v })} />
+        <ColorField label="Selected tab" value={c.tabs.selectedBg} onChange={(v) => set("tabs", { selectedBg: v })} />
+        <ColorField label="Selected tab text" value={c.tabs.selectedText} onChange={(v) => set("tabs", { selectedText: v })} />
+        <ColorField label="Indicator bar" value={c.tabs.indicatorColor} onChange={(v) => set("tabs", { indicatorColor: v })} />
+        <Slider label="Tab radius" value={c.tabs.radius} min={0} max={999} unit="px"
+          onChange={(v) => set("tabs", { radius: v })} />
+        <FontSelect label="Tab font" value={c.tabs.font} onChange={(v) => set("tabs", { font: v })} />
+        <Slider label="Tab text size" value={c.tabs.size} min={12} max={22} unit="px"
+          onChange={(v) => set("tabs", { size: v })} />
+        <Slider label="Tab letter spacing" value={c.tabs.spacing} min={0} max={60}
+          onChange={(v) => set("tabs", { spacing: v })} />
+        <Select label="Tab case" value={c.tabs.transform} options={TRANSFORM_OPTIONS}
+          onChange={(v) => set("tabs", { transform: v })} />
+        <ColorField label="Search background" value={c.controls.inputBg} onChange={(v) => set("controls", { inputBg: v })} />
+        <ColorField label="Search text" value={c.controls.inputText} onChange={(v) => set("controls", { inputText: v })} />
+        <ColorField label="Search border" value={c.controls.inputBorder} onChange={(v) => set("controls", { inputBorder: v })} />
+        <ColorField label="Filter button" value={c.controls.filterBg} onChange={(v) => set("controls", { filterBg: v })} />
+        <ColorField label="Filter button text" value={c.controls.filterText} onChange={(v) => set("controls", { filterText: v })} />
+        <ColorField label="Count badge" value={c.controls.totalBg} onChange={(v) => set("controls", { totalBg: v })} />
+        <ColorField label="Count badge text" value={c.controls.totalText} onChange={(v) => set("controls", { totalText: v })} />
+        <Slider label="Control radius" value={c.controls.radius} min={0} max={999} unit="px"
+          onChange={(v) => set("controls", { radius: v })} />
+      </Section>
+
+      <Section {...sectionProps("Bot cards")} hint="The character cards — design, movement, colors, text">
+        <Subhead>Design & movement</Subhead>
+        <Select label="Card style" value={c.cards.style}
+          options={[
+            { group: "Everyday", options: [["standard", "Standard cards"], ["book", "Book covers"], ["polaroid", "Polaroid photos"]] },
+            { group: "Paper & print", options: [["tarot", "Tarot card"], ["playing", "Playing card"], ["trading", "Trading card (holographic)"], ["ticketstub", "Ticket stub"], ["postcard", "Postcard"], ["recipe", "Recipe card"], ["scroll", "Scroll"], ["wanted", "Wanted poster"]] },
+            { group: "Objects", options: [["vinyl", "Vinyl sleeve"], ["cassette", "Cassette tape"], ["phone", "Phone screen"], ["badge", "ID badge"], ["plaque", "Museum plaque"], ["potion", "Potion bottle"]] },
+            { group: "Dark & gothic", options: [["coffin", "Coffin"], ["keyhole", "Keyhole door"], ["stainedglass", "Stained glass window"]] },
+          ]}
+          onChange={(v) => set("cards", { style: v })} />
+        {!["book", "standard", "polaroid"].includes(c.cards.style) && (
+          <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+            Object designs keep your card colors, fonts, and tags below —
+            the design owns the silhouette, frame, art shape, and ornaments
+            (stamp, cork, keyhole, perforation…). Card surface still paints
+            underneath, and washi tape gives way to the design's own frame.
+          </p>
+        )}
+        {c.cards.style === "polaroid" && (
+          <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+            Polaroids: thick bottom chin, faded art, alternating tilt that
+            straightens and pops on hover. Tone sets the paper and caption ink.
+          </p>
+        )}
+        {c.cards.style === "polaroid" && (
+          <Select label="Polaroid tone" value={c.cards.polaroidTone}
+            options={[["cream", "Cream"], ["aged", "Aged evidence"], ["black", "Matte black zine"], ["spirit", "Spirit (curled)"]]}
+            onChange={(v) => set("cards", { polaroidTone: v })} />
+        )}
+        <Select label="Card hover movement" value={c.cards.hover}
+          options={[
+            { group: "Gentle", options: [["lift", "Lift"], ["tilt", "Lift + tilt"], ["glow", "Glow border"], ["pulse", "Glow pulse"], ["shine", "Shine sweep"], ["zoom", "Zoom plate"], ["float", "Float bob"], ["none", "None"]] },
+            { group: "Turn & open", options: [["flip", "Flip over"], ["open", "Open (hinged left)"], ["unfold", "Unfold"], ["curtain", "Curtain reveal"], ["drawer", "Drawer pull"], ["slide", "Slide reveal"], ["peel", "Peel corner"]] },
+            { group: "Swing & spin", options: [["swing", "Swing (hanging)"], ["spin", "Spin (coin / flywheel)"], ["shake", "Shake / rattle"]] },
+          ]}
+          onChange={(v) => set("cards", { hover: v, hoverLift: v !== "none" })} />
+        {c.cards.style === "book" && (
+          <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+            Book covers use their own opening below; the movement list
+            applies to every other card style (glow still tints the book's
+            border).
+          </p>
+        )}
+        {c.cards.style !== "book" && (
+          <>
+            <Toggle label="Washi tape / pushpin" value={c.cards.tape}
+              onChange={(v) => set("cards", { tape: v })} />
+            {c.cards.tape && (
+              <>
+                <Select label="Tape style" value={c.cards.tapeStyle}
+                  options={[["strip", "Washi tape (translucent)"], ["duct", "Duct tape (opaque, torn)"], ["pin", "Pushpin dot"]]}
+                  onChange={(v) => set("cards", { tapeStyle: v })} />
+                <ColorField label="Tape color" value={c.cards.tapeColor}
+                  onChange={(v) => set("cards", { tapeColor: v })} />
+                <Slider label="Tape angle" value={c.cards.tapeAngle} min={-14} max={14} unit="°"
+                  onChange={(v) => set("cards", { tapeAngle: v })} />
+                <Select label="Tape position" value={c.cards.tapePosition}
+                  options={[["left", "Top left"], ["center", "Top center"], ["right", "Top right"]]}
+                  onChange={(v) => set("cards", { tapePosition: v })} />
+              </>
+            )}
+          </>
+        )}
+        {c.cards.style !== "book" && c.cards.style !== "polaroid" && (
+          <>
+            <Select label="Card surface" value={c.cards.surface} options={SURFACE_OPTIONS}
+              onChange={(v) => set("cards", { surface: v })} />
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              Headstone arches the card top and carves the name like an epitaph;
+              Victorian tilts crooked on hover. {SURFACE_NOTE}
+            </p>
+          </>
+        )}
+        {c.cards.style === "book" && (
+          <>
+            <ColorField label="Spine color" value={c.cards.spineColor} onChange={(v) => set("cards", { spineColor: v })} />
+            <Slider label="Spine width" value={c.cards.spineWidth} min={22} max={44} unit="px"
+              onChange={(v) => set("cards", { spineWidth: v })} />
+            <Slider label="Book width (max)" value={c.cards.bookWidth} min={205} max={330} unit="px"
+              onChange={(v) => set("cards", { bookWidth: v })} />
+            <ColorField label="Gold foil (gilt)" value={c.cards.giltColor} onChange={(v) => set("cards", { giltColor: v })} />
+            <Select label="When a book opens (hover / keyboard focus)" value={c.cards.bookOpenMode}
+              options={[["spread", "Open page — fuller description"], ["flip", "Flip over — back-cover description"], ["lift", "Lift only — keep the short blurb"]]}
+              onChange={(v) => set("cards", { bookOpenMode: v })} />
+            {c.cards.bookOpenMode === "flip" && (
+              <Slider label="Opened description height" value={c.cards.bookOpenHeight} min={180} max={420} unit="px"
+                onChange={(v) => set("cards", { bookOpenHeight: v })} />
+            )}
+            <Toggle label="Page edges (page block)" value={c.cards.pageEdges}
+              onChange={(v) => set("cards", { pageEdges: v })} />
+            {c.cards.pageEdges && (
+              <ColorField label="Page color" value={c.cards.pageColor} onChange={(v) => set("cards", { pageColor: v })} />
+            )}
+            <ColorField label="Endpaper (inside cover)" value={c.cards.endpaperColor} onChange={(v) => set("cards", { endpaperColor: v })} />
+            <Toggle label="Ribbon bookmark" value={c.cards.bookmark}
+              onChange={(v) => set("cards", { bookmark: v })} />
+            {c.cards.bookmark && (
+              <ColorField label="Bookmark color" value={c.cards.bookmarkColor} onChange={(v) => set("cards", { bookmarkColor: v })} />
+            )}
+            <Toggle label="Varied leather covers" value={c.cards.varyCovers}
+              onChange={(v) => set("cards", { varyCovers: v })} />
+            <Toggle label="Lean + height variance" value={c.cards.tiltVariance}
+              onChange={(v) => set("cards", { tiltVariance: v })} />
+            <Toggle label="Shelf under each book" value={c.cards.shelf} onChange={(v) => set("cards", { shelf: v })} />
+            {c.cards.shelf && (
+              <>
+                <ColorField label="Shelf background" value={c.cards.shelfBg} onChange={(v) => set("cards", { shelfBg: v })} />
+                <ColorField label="Shelf edge" value={c.cards.shelfEdge} onChange={(v) => set("cards", { shelfEdge: v })} />
+              </>
+            )}
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              Archival books at book size, not colored squares: capped width
+              (slider above) at roughly 2:3 proportions, a wide banded spine with
+              gilt ornament and a hinge groove, aged mottled leather with worn
+              edges, a double gilt frame, the title as embossed cover type at the
+              top, the bot image matted as a smaller cover plate, a wide fabric
+              ribbon bookmark with gold edge stitching tucked under the cover top,
+              and a cream page block on the fore-edge and bottom with hard
+              thickness shadows. Varied leathers cycle oxblood, forest, navy,
+              plum, and umber by card position; the first book keeps your cover
+              and spine colors below. The export also asks Janitor's card grid
+              for narrower auto-fill columns so more books fit per row; that
+              grid rule is unverified live, and if Janitor strips it, its fixed
+              columns return and each book simply sits capped and centered in
+              its column with wider gaps — the mock uses the same rule, so it
+              doesn't promise columns the export can't ask for.
+            </p>
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              Opening the book: hover (or keyboard focus on the character link)
+              pulls it off the shelf and swings the cover open — the board,
+              gilt frame, title, plate, star line, tags, author, and tokens
+              rotate together around the spine hinge, fore-edge travelling
+              right-to-left toward you until the cover is edge-on at the
+              spine and fades. The description page underneath never moves:
+              it fills almost the entire card — 22px from the top and
+              bottom, spine and page block still visible around it — and is
+              uncovered right-to-left as the cover swings off it, so it
+              never opens through the cover. The bookmark and ribbon fade
+              out, so nothing overlays the description text, and the page
+              scrolls inside itself if the full text is longer than the
+              card. The motion is a plain hover
+              transition, not keyframes, so there's nothing extra for Janitor
+              to strip. “Flip over” turns the
+              whole book to its back cover, spine on the right, with the fuller
+              description as the back-cover blurb at the height set above;
+              every part of the card counter-rotates, so the text is never
+              mirrored and stays readable through the turn. Opening moves no
+              layout: the book does not grow tall, the shelf row does not
+              shift, neighboring books stay put, and the bookmark keeps its
+              fixed length. Try it in the mock: hover a book, or tap / tab to
+              one.
+            </p>
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              Limits, stated plainly: closed, live Janitor cards run ~950px tall
+              on description alone, so book proportions require demotion — in
+              “Open page” and “Flip over” the closed cover shows title, plate,
+              author, and catalog tags with no blurb (the description is the
+              page you open to; “Lift only” keeps a clamped three-line blurb
+              instead), tags clamp to two catalog-label rows, and titles to two
+              lines. On touch screens there is no reliable hover and tapping a
+              live card follows its link to the character page, so opening is a
+              mouse/keyboard reading aid — some mobile browsers show hover on a
+              first tap, but don't count on it. Flip mode counter-rotates the
+              card parts Janitor is known to serve; if Janitor ever adds a new
+              part inside the card, that part could mirror in flip mode — “Open
+              page” has no such risk. On phones two full books fit side by side
+              at 360px — spine, page block, type, and plate all scale down, the
+              opened page fills the card the same way, and the static anatomy
+              reads as a book
+              with no hover at all.
+            </p>
+            <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+              What live Janitor may strip: 3D transforms (perspective() /
+              rotateY, including the flip counter-rotations), pseudo-element
+              frames, clip-path, the line-clamp removal, and the grid-column
+              rule are not on its known disabled list and hover already works
+              live, but they are unverified there. If the 3D is stripped, the
+              cover swing goes but the board and contents still fade out and
+              the description page fades in flat beneath them; if everything
+              fancy is stripped, spine, page
+              block, thickness shadows, gilt colors, and cover typography are
+              plain backgrounds and shadows and still read as a book.
+              Reduced-motion visitors get no rotation at all — the cover
+              vanishes and the description page appears instantly on
+              hover/focus instead.
+            </p>
+          </>
+        )}
+        <Subhead>Colors, border & shadow</Subhead>
+        <ColorField label="Card background 1" value={c.cards.bg1} onChange={(v) => set("cards", { bg1: v })} />
+        <ColorField label="Card background 2" value={c.cards.bg2} onChange={(v) => set("cards", { bg2: v })} />
+        <Slider label="Gradient angle" value={c.cards.angle} min={0} max={360} unit="°"
+          onChange={(v) => set("cards", { angle: v })} />
+        <ColorField label="Border" value={c.cards.borderColor} onChange={(v) => set("cards", { borderColor: v })} />
+        <Slider label="Border width" value={c.cards.borderWidth} min={0} max={5} unit="px"
+          onChange={(v) => set("cards", { borderWidth: v })} />
+        <Slider label="Corner radius" value={c.cards.radius} min={0} max={32} unit="px"
+          onChange={(v) => set("cards", { radius: v })} />
+        <ColorField label="Shadow color" value={c.cards.shadowColor} onChange={(v) => set("cards", { shadowColor: v })} />
+        <Slider label="Shadow opacity" value={c.cards.shadowOpacity} min={0} max={100} unit="%"
+          onChange={(v) => set("cards", { shadowOpacity: v })} />
+        <Slider label="Shadow blur" value={c.cards.shadowBlur} min={0} max={60} unit="px"
+          onChange={(v) => set("cards", { shadowBlur: v })} />
+        <Slider label="Shadow drop" value={c.cards.shadowY} min={-6} max={32} unit="px"
+          onChange={(v) => set("cards", { shadowY: v })} />
+        <Subhead>Card art</Subhead>
+        <Select label="Card art filter" value={c.cards.imageFilter} options={FILTER_OPTIONS}
+          onChange={(v) => set("cards", { imageFilter: v })} />
+        {c.cards.imageFilter !== "none" && (
+          <Toggle label="Color on hover" value={c.cards.imageHoverColor}
+            onChange={(v) => set("cards", { imageHoverColor: v })} />
+        )}
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          Movement is hover / keyboard-focus only and transform-only:
+          neighboring cards never shift, and the resting card is complete,
+          so touch visitors (tap follows the card link) lose nothing but
+          the motion. Reduced-motion visitors get no movement at all in
+          the export (an opened book's description still expands,
+          instantly, with no rotation).
+        </p>
+        <Slider label="Image radius" value={c.cards.imageRadius} min={0} max={32} unit="px"
+          onChange={(v) => set("cards", { imageRadius: v })} />
+        <Subhead>Name, description & tags</Subhead>
+          <Select label="Tag style" value={c.cards.tagStyle}
+            options={[["chip", "Chips"], ["patch", "Studded patches (dashed)"], ["tilted", "Tilted left-accent"]]}
+            onChange={(v) => set("cards", { tagStyle: v })} />
+          <Select label="Card divider" value={c.cards.divider}
+            options={[["stars", "Stars"], ["dotted", "Dotted"], ["double", "Double rule"], ["hazard", "Hazard strip"], ["none", "None"]]}
+            onChange={(v) => set("cards", { divider: v })} />
+        <FontSelect label="Bot name font" value={c.cards.nameFont} onChange={(v) => set("cards", { nameFont: v })} />
+        <ColorField label="Bot name" value={c.cards.nameColor} onChange={(v) => set("cards", { nameColor: v })} />
+        <Slider label="Bot name size" value={c.cards.nameSize} min={c.cards.style === "book" ? 22 : 14} max={28} unit="px"
+          onChange={(v) => set("cards", { nameSize: v })} />
+        <Select label="Bot name case" value={c.cards.nameTransform} options={TRANSFORM_OPTIONS}
+          onChange={(v) => set("cards", { nameTransform: v })} />
+        <FontSelect label="Creator font" value={c.cards.creatorFont} onChange={(v) => set("cards", { creatorFont: v })} />
+        <ColorField label="Creator name" value={c.cards.creatorColor} onChange={(v) => set("cards", { creatorColor: v })} />
+        <ColorField label="Description" value={c.cards.descColor} onChange={(v) => set("cards", { descColor: v })} />
+        <Slider label="Description size" value={c.cards.descSize} min={12} max={c.cards.style === "book" ? 13 : 18} unit="px"
+          onChange={(v) => set("cards", { descSize: v })} />
+        <ColorField label="Tag background" value={c.cards.tagBg} onChange={(v) => set("cards", { tagBg: v })} />
+        <ColorField label="Tag text" value={c.cards.tagText} onChange={(v) => set("cards", { tagText: v })} />
+        <ColorField label="Tag border" value={c.cards.tagBorder} onChange={(v) => set("cards", { tagBorder: v })} />
+        <Slider label="Tag radius" value={c.cards.tagRadius} min={0} max={999} unit="px"
+          onChange={(v) => set("cards", { tagRadius: v })} />
+        <ColorField label="Limitless tag" value={c.cards.limitlessBg} onChange={(v) => set("cards", { limitlessBg: v })} />
+        <ColorField label="Limitless tag text" value={c.cards.limitlessText} onChange={(v) => set("cards", { limitlessText: v })} />
+        <ColorField label="Token count" value={c.cards.tokenColor} onChange={(v) => set("cards", { tokenColor: v })} />
+        <ColorField label="Chat ribbon" value={c.cards.ribbonBg} onChange={(v) => set("cards", { ribbonBg: v })} />
+        <ColorField label="Chat ribbon text" value={c.cards.ribbonText} onChange={(v) => set("cards", { ribbonText: v })} />
+      </Section>
+
+      <GroupHeading>Effects</GroupHeading>
+      <Section {...sectionProps("Neon glow")} hint="One tube color for name, headings, and/or cards">
+        <ColorField label="Tube color" value={c.neon.color} onChange={(v) => set("neon", { color: v })} />
+        <Slider label="Intensity" value={c.neon.intensity} min={0} max={100} unit="%"
+          onChange={(v) => set("neon", { intensity: v })} />
+        <Toggle label="Username" value={c.neon.username} onChange={(v) => set("neon", { username: v })} />
+        <Toggle label="Headings (bot names, tab, bio headings)" value={c.neon.headings} onChange={(v) => set("neon", { headings: v })} />
+        <Toggle label="Bot cards (ring glow)" value={c.neon.cards} onChange={(v) => set("neon", { cards: v })} />
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          Layered text-shadows for type, a drop-shadow ring for cards, so card
+          surfaces keep their own shadows. A gold-foil username skips the text
+          glow — shadow shows through clipped gradient text and muddies it.
+          Book-cover cards skip the ring; their gilt frame is the glow.
+        </p>
+      </Section>
+
+      <Section {...sectionProps("Cursor")} hint="Page and card/link cursors">
+        <Select label="Page cursor" value={c.cursor.page}
+          options={[["auto", "Auto (browser default)"], ["default", "Arrow"], ["pointer", "Pointer hand"], ["crosshair", "Crosshair"], ["text", "Text I-beam"], ["move", "Move"], ["wait", "Wait"], ["progress", "Progress"], ["help", "Help"], ["not-allowed", "Not allowed"], ["grab", "Grab"], ["grabbing", "Grabbing"], ["zoom-in", "Zoom in"], ["cell", "Cell"], ["copy", "Copy"], ["alias", "Alias"], ["vertical-text", "Vertical text"]]}
+          onChange={(v) => set("cursor", { page: v })} />
+        <Select label="Card / link cursor" value={c.cursor.interactive}
+          options={[["pointer", "Pointer hand"], ["default", "Arrow"], ["crosshair", "Crosshair"], ["text", "Text I-beam"], ["move", "Move"], ["wait", "Wait"], ["progress", "Progress"], ["help", "Help"], ["not-allowed", "Not allowed"], ["grab", "Grab"], ["grabbing", "Grabbing"], ["zoom-in", "Zoom in"], ["cell", "Cell"], ["copy", "Copy"], ["alias", "Alias"], ["vertical-text", "Vertical text"], ["auto", "Auto"]]}
+          onChange={(v) => set("cursor", { interactive: v })} />
+        <Row label="Custom cursor image URL">
+          <input
+            type="text"
+            aria-label="Custom cursor image URL"
+            value={c.cursor.customUrl}
+            maxLength={500}
+            placeholder="https://…/cursor.png (optional)"
+            onChange={(e) => set("cursor", { customUrl: e.target.value })}
+            className="w-52 px-2 py-1.5 text-sm"
+          />
+        </Row>
+        {c.cursor.customUrl && (
+          <>
+            <Slider label="Hotspot X" value={c.cursor.hotspotX} min={0} max={64} unit="px"
+              onChange={(v) => set("cursor", { hotspotX: v })} />
+            <Slider label="Hotspot Y" value={c.cursor.hotspotY} min={0} max={64} unit="px"
+              onChange={(v) => set("cursor", { hotspotY: v })} />
+          </>
+        )}
+        <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+          Built-in keyword cursors always work, and the card/link cursor also
+          covers the follow button, tabs, options, and filter button. A custom image is opt-in:
+          Janitor may strip url() — it is on its disabled list — and the
+          "/" in the URL can cut the stylesheet at the cursor rules, which
+          sit at the very end so the rest of the theme still applies. Either
+          way visitors get the keyword fallback chosen above, so pick
+          fallbacks you are happy with. Small PNGs (32×32 or so) with a transparent
+          background work best; the hotspot is the pixel that clicks.
+        </p>
+      </Section>
+
+      <GroupHeading>Mock content & advanced</GroupHeading>
+      <Section {...sectionProps("Preview content")} hint="Only changes the mock, except bio text, which is your real bio">
+        <Row label="Username">
+          <input type="text" aria-label="Preview username" value={preview.username}
+            onChange={(e) => setPreview((p) => ({ ...p, username: e.target.value }))}
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
+        <Row label="Followers">
+          <input type="text" aria-label="Preview follower count" value={preview.followers}
+            onChange={(e) => setPreview((p) => ({ ...p, followers: e.target.value }))}
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
+        <Row label="Member since">
+          <input type="text" aria-label="Preview member since" value={preview.memberSince}
+            onChange={(e) => setPreview((p) => ({ ...p, memberSince: e.target.value }))}
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
+        <Row label="Character count">
+          <input type="text" aria-label="Preview character count" value={preview.characterCount}
+            onChange={(e) => setPreview((p) => ({ ...p, characterCount: e.target.value }))}
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
+        <Row label="Avatar image URL">
+          <input type="text" aria-label="Preview avatar image URL" value={preview.avatarUrl}
+            onChange={(e) => setPreview((p) => ({ ...p, avatarUrl: e.target.value }))}
+            placeholder="Optional"
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
+        <label htmlFor="preview-bio" className="mt-2 block text-sm text-[var(--dim)]">
+          Bio text — your real bio, saved privately; shown in the preview and
+          included in Export's Copy bio + style (same field as in Export)
+        </label>
+        <textarea id="preview-bio" value={preview.bio} rows={5}
+          maxLength={BIO_MAX_LENGTH}
+          onChange={(e) => setPreview((p) => ({ ...p, bio: e.target.value }))}
+          placeholder="Your about-me bio…"
+          className="mt-1 w-full px-3 py-2 text-sm" />
+      </Section>
+
+      <Section {...sectionProps("Custom CSS")} hint="Extra rules, checked before export">
+        <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+          Appended to the export and applied to the mock. Blocked: anything Janitor
+          strips (variables, url(), gap, logical properties, mask-composite, scroll-*,
+          @container/@property, nesting, attr()) and anything that hides, moves, or
+          relabels options/block/report, header, notifications, tabs, or the mobile
+          bottom nav. Follow
+          relabels are allowed (generated content + hiding Janitor's word) as long
+          as the button stays visible and clickable.
+          Hashed <code>.css-*</code> selectors warn — they break when Janitor updates.
+          A <code>*</code> or <code>~</code> anywhere in your rules is blocked: Janitor
+          cuts the About Me stylesheet there and prints the rest as bio text.
+          Comments, blank lines, and indentation are removed in the export for the
+          same reason.
+        </p>
+        <textarea
+          aria-label="Custom CSS rules"
+          value={c.customCss}
+          onChange={(e) => setConfig((cfg) => ({ ...cfg, customCss: e.target.value }))}
+          rows={8}
+          spellCheck={false}
+          placeholder={".pp-cc-star-line {\n  opacity: 0.6;\n}"}
+          className="w-full px-3 py-2 font-mono text-xs leading-relaxed"
+        />
+      </Section>
+
+    </div>
+  );
+}
