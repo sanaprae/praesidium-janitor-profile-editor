@@ -66,15 +66,20 @@ bun run preview  # serve the production build locally
 `dist/` is plain static files with relative asset paths, so it works
 from any static host and any subpath without rebuilding:
 
-- **GitHub Pages:** this repo includes `.github/workflows/deploy.yml`.
-  Push to `main`, then set **Settings → Pages → Source: GitHub Actions**.
-  The site lands at `https://<user>.github.io/praesidium-janitor-profile-editor/`.
+- **GitHub Pages:** the workflow lives at `.github/workflows/deploy.yml`
+  in this folder. If it's missing on GitHub (some GitHub Apps can't push
+  workflow files), create it by hand in the web UI — **Add file → Create
+  new file**, name it `.github/workflows/deploy.yml`, paste the file's
+  contents, and commit. Then set **Settings → Pages → Source: GitHub
+  Actions**. The site lands at
+  `https://<user>.github.io/praesidium-janitor-profile-editor/`.
   Pages sites are public URLs even when the repo is private — unlisted
   only in the sense that nothing links to it until you share the link.
 - **Anywhere else:** upload the contents of `dist/` to any static host.
 
 One caveat for visitors: because saving is browser-local, clearing site
-data erases saved designs, and each browser/device starts empty. The
+data erases saved designs, each browser/device starts empty, and anyone
+using this same browser profile can see saved designs. The
 JSON backup in **Saved** is the way to move or keep a copy. Hosted
 beside the Praesidium bio editor on the same GitHub Pages origin, the
 two editors share one browser storage quota (~5 MB) — their storage
@@ -87,7 +92,8 @@ design can also move as a bundle: **Export → Copy/Download design bundle
 ## Credits & terms
 
 Full credits in [CREDITS.md](CREDITS.md) and in the editor's footer.
-In short: Puppy's JAI Page Breakdown selector map (referenced with
+In short: the JAI Page Breakdown selector map by Puppy / PuppyWasTaken
+(referenced with
 permission), Tigerfonts' Janitor font catalog, 333Faerieology's bio
 tutorial workflow (Tezavrus, her teacher), the JanitorAI Code Collection
 contributors, Temani Afif's CSS Generators, and Google Fonts for preview

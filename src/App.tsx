@@ -880,6 +880,11 @@ export function App() {
   // stored (possibly recoverable) draft; once the user actually edits
   // the design, saving over it is their doing and proceeds.
   const corruptDraftRef = useRef(false);
+  // True from the moment a backup restore starts until the page
+  // reloads onto it. Autosave and the pagehide flush must not write
+  // the old in-memory draft over the just-restored one — neither in
+  // the 900 ms before reload nor from the pagehide reload fires.
+  const restoringBackupRef = useRef(false);
   // The last autosave failure already shown, so a full/blocked store
   // warns once instead of re-noticing on every debounced retry.
   const autosaveErrorRef = useRef("");
@@ -969,12 +974,13 @@ export function App() {
   // over it until the design is edited;
   // interface state still saves on its own in the meantime.
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || restoringBackupRef.current) return;
     const blockedDraft = corruptDraftRef.current && pristine;
     if (!canSave) return;
     const key = `${draftJson}\n${uiJson}`;
     if (key === lastSavedRef.current) return;
     const timer = window.setTimeout(() => {
+      if (restoringBackupRef.current) return;
       lastSavedRef.current = key;
       api
         .savePlace(blockedDraft ? { uiState: uiJson } : { draft: draftJson, uiState: uiJson })
@@ -1010,6 +1016,7 @@ export function App() {
   // during pagehide.
   useEffect(() => {
     const flush = () => {
+      if (restoringBackupRef.current) return;
       const s = stateRef.current;
       if (!s.hydrated || !s.canSave) return;
       const draft = JSON.stringify({
@@ -1234,6 +1241,7 @@ export function App() {
 
   const restoreBackup = () => {
     if (!pendingBackup) return;
+    restoringBackupRef.current = true;
     try {
       const { designCount } = importBackupJson(pendingBackup.text);
       setPendingBackup(null);
@@ -1242,6 +1250,7 @@ export function App() {
       );
       window.setTimeout(() => window.location.reload(), 900);
     } catch (e) {
+      restoringBackupRef.current = false;
       setPendingBackup(null);
       setNotice(e instanceof Error ? e.message : "That backup couldn't be restored.");
     }
@@ -1538,7 +1547,7 @@ export function App() {
                   <p className="mt-1.5 text-sm text-[var(--ok)]">
                     ✓ Paste check: {pasteCheck.ruleCount} rules,{" "}
                     {pasteCheck.length.toLocaleString()} characters, one rule per line with
-                    no comments, blank lines, indented lines, or <code>*</code>/<code>~</code>{" "}
+                    no comments, blank lines, indented lines, or <code>*</code>/<code>/</code>/<code>~</code>{" "}
                     characters — the shape Janitor's About Me applies whole instead of
                     printing as bio text.
                   </p>
@@ -1675,7 +1684,7 @@ export function App() {
                       "Design bundle",
                     )
                   }
-                  className="mb-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
                 >
                   {copied === "Design bundle" ? "Copied ✓" : "Copy design bundle (JSON)"}
                 </button>
@@ -1689,7 +1698,7 @@ export function App() {
                       "Design bundle",
                     )
                   }
-                  className="mb-2 ml-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                  className="mb-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
                 >
                   Download design bundle (JSON)
                 </button>
@@ -1742,7 +1751,7 @@ export function App() {
                       or after the style block, and don't reformat it
                     </strong>{" "}
                     — Janitor reads About Me as Markdown and cuts the stylesheet at blank
-                    lines, indented lines, comments, and <code>*</code>/<code>~</code>{" "}
+                    lines, indented lines, comments, and <code>*</code>/<code>/</code>/<code>~</code>{" "}
                     characters, printing the rest as plain text in your bio. Both exports
                     are already shaped to avoid all of that (one rule per line, no
                     comments, bio paragraphs with no blank lines between them). Then
@@ -1759,8 +1768,8 @@ export function App() {
                 <p className="mt-2 text-sm text-[var(--dim)]">
                   Raw CSS (no <code>&lt;style&gt;</code> tags) is still available below if you
                   want the stylesheet on its own. Selectors are stable{" "}
-                  <code>.pp-*</code> / <code>.profile-*</code> labels (Puppy's JAI Page
-                  Breakdown) — they can still break if Janitor rearranges its page, but
+                  <code>.pp-*</code> / <code>.profile-*</code> labels (the JAI Page Breakdown by
+                  Puppy / PuppyWasTaken) — they can still break if Janitor rearranges its page, but
                   hashed <code>.css-*</code> classes break far more often, so none are used.
                 </p>
               </details>
@@ -2128,9 +2137,10 @@ function Subhead({ children }: { children: ReactNode }) {
 // favorites and recently applied, grouped compact rows with color dots.
 // Applying is one tap on the row; the star is a separate button.
 // Serialized preset configs, computed once: isExact compares against
-// these instead of re-stringifying every preset on every render. The
-// credit/customCss the comparison preserves are spliced back in by
-// key, so only the current config stringifies per render.
+// these instead of re-stringifying every preset on every render.
+// credit/customCss survive applying a preset, so both sides blank
+// them before comparing — no regex splicing, which would interpret
+// $&, $', and $$ inside a credit line or custom CSS.
 const PRESET_CONFIG_JSON = new Map<string, string>();
 
 function PresetBrowser({
@@ -2168,22 +2178,14 @@ function PresetBrowser({
     ui.presetSort === "az" || ui.presetCategory === "favorites"
       ? [...shown].sort((x, y) => x.name.localeCompare(y.name))
       : shown;
-  const configJson = JSON.stringify(config);
+  const configJson = JSON.stringify({ ...config, credit: "", customCss: "" });
   const isExact = (p: (typeof PRESETS)[number]) => {
     let base = PRESET_CONFIG_JSON.get(p.name);
     if (base === undefined) {
-      base = JSON.stringify(p.config);
+      base = JSON.stringify({ ...p.config, credit: "", customCss: "" });
       PRESET_CONFIG_JSON.set(p.name, base);
     }
-    // Splice the preserved fields into the cached serialization:
-    // credit/customCss are top-level string keys in every config.
-    const withPreserved = base
-      .replace(/"credit":"(?:[^"\\]|\\.)*"/, `"credit":${JSON.stringify(config.credit)}`)
-      .replace(
-        /"customCss":"(?:[^"\\]|\\.)*"/,
-        `"customCss":${JSON.stringify(config.customCss)}`,
-      );
-    return withPreserved === configJson;
+    return base === configJson;
   };
 
   const row = (p: (typeof PRESETS)[number]) => {
@@ -3101,7 +3103,7 @@ function DesignPanel({
             className="w-44 px-2 py-1.5 text-sm" />
         </Row>
         <label htmlFor="preview-bio" className="mt-2 block text-sm text-[var(--dim)]">
-          Bio text — your real bio, saved privately; shown in the preview and
+          Bio text — your real bio, saved in this browser; shown in the preview and
           included in Export's Copy bio + style (same field as in Export)
         </label>
         <textarea id="preview-bio" value={preview.bio} rows={5}
@@ -3121,7 +3123,7 @@ function DesignPanel({
           relabels are allowed (generated content + hiding Janitor's word) as long
           as the button stays visible and clickable.
           Hashed <code>.css-*</code> selectors warn — they break when Janitor updates.
-          A <code>*</code> or <code>~</code> anywhere in your rules is blocked: Janitor
+          A <code>*</code>, <code>/</code>, or <code>~</code> anywhere in your rules is blocked: Janitor
           cuts the About Me stylesheet there and prints the rest as bio text.
           Comments, blank lines, and indentation are removed in the export for the
           same reason.

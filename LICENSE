@@ -1,3 +1,7 @@
+Scope: The MIT License below applies to the source code of this editor.
+The bundled preset designs in src/profile.ts are governed by the Preset
+Terms in README.md.
+
 MIT License
 
 Copyright (c) 2026 Sana Praesidium

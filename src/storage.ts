@@ -326,6 +326,9 @@ export function importBackupJson(text: string): { designCount: number } {
   if (!designList) {
     throw new Error("That backup has no saved-designs list, so nothing was restored.");
   }
+  if (designList.length > 200) {
+    throw new Error("That backup holds more than 200 designs, so nothing was restored.");
+  }
   const designs: SavedDesign[] = [];
   for (const entry of designList) {
     if (typeof entry !== "object" || entry === null) {
@@ -368,6 +371,12 @@ export function importBackupJson(text: string): { designCount: number } {
     uiState: typeof placeRaw.uiState === "string" ? placeRaw.uiState : null,
     updated_at: new Date().toISOString(),
   };
+  if (place.draft !== null && place.draft.length > MAX_PAYLOAD) {
+    throw new Error("That backup's draft is too large, so nothing was restored.");
+  }
+  if (place.uiState !== null && place.uiState.length > MAX_UI_STATE) {
+    throw new Error("That backup's preferences are too large, so nothing was restored.");
+  }
   if (place.draft !== null) assertJsonObject(place.draft, "draft");
   if (place.uiState !== null) assertJsonObject(place.uiState, "interface state");
   // Two writes, one restore: if the second hits the quota, the first
