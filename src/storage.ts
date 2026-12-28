@@ -10,6 +10,16 @@
 // Everything is namespaced and versioned so a future format change can
 // migrate instead of colliding. Payloads are validated as JSON objects
 // before they are stored, matching the server build's checks.
+//
+// Shared-origin note: hosted beside the bio editor on GitHub Pages
+// (sanaprae.github.io/praesidium-css-editor/ and
+// …/praesidium-janitor-profile-editor/), both apps share one browser
+// origin, so they share one localStorage quota (~5 MB) and one key
+// space. Every key here carries this app's full name as its prefix —
+// the bio editor's keys start "praesidium-css-editor-" — so neither
+// app can read, overwrite, or delete the other's entries. The quota
+// is still shared, though: a full store may be the other editor's
+// doing, which the quota error message below says out loud.
 
 export interface SavedDesign {
   id: number;
@@ -29,8 +39,10 @@ interface PlaceFile {
   updated_at: string | null;
 }
 
-const DESIGNS_KEY = "praesidium-janitor-profile-editor:designs:v1";
-const PLACE_KEY = "praesidium-janitor-profile-editor:place:v1";
+const STORAGE_PREFIX = "praesidium-janitor-profile-editor:";
+const DESIGNS_KEY = `${STORAGE_PREFIX}designs:v1`;
+const PLACE_KEY = `${STORAGE_PREFIX}place:v1`;
+const PROBE_KEY = `${STORAGE_PREFIX}probe`;
 
 export const BACKUP_KIND = "praesidium-janitor-profile-editor-backup";
 export const BACKUP_VERSION = 1;
@@ -38,15 +50,30 @@ export const BACKUP_VERSION = 1;
 const MAX_PAYLOAD = 200_000;
 const MAX_UI_STATE = 20_000;
 
-function storage(): Storage | null {
+/** True for the browser's storage-full errors, across engines:
+ *  QuotaExceededError (code 22) in Chrome/Safari, and Firefox's
+ *  NS_ERROR_DOM_QUOTA_REACHED (code 1014). */
+function isQuotaError(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const err = e as { name?: unknown; code?: unknown };
+  return (
+    err.name === "QuotaExceededError" ||
+    err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    err.code === 22 ||
+    err.code === 1014
+  );
+}
+
+/** localStorage if it can be read at all, else null. Reading must not
+ *  require a successful write: when the shared quota is full, a write
+ *  probe throws, and gating reads on it would make the saved-designs
+ *  library look empty — and undeletable, so the user couldn't free
+ *  space from inside the editor either. */
+function readableStorage(): Storage | null {
   try {
     const s = globalThis.localStorage;
     if (!s) return null;
-    // Some browsers expose localStorage but throw on write (private
-    // mode, blocked cookies/storage). Probe with a real write.
-    const probe = "praesidium-janitor-profile-editor:probe";
-    s.setItem(probe, "1");
-    s.removeItem(probe);
+    s.getItem(PROBE_KEY);
     return s;
   } catch {
     return null;
@@ -54,11 +81,24 @@ function storage(): Storage | null {
 }
 
 export function storageAvailable(): boolean {
-  return storage() !== null;
+  const s = readableStorage();
+  if (!s) return false;
+  try {
+    // Some browsers expose localStorage but throw on write (private
+    // mode, blocked cookies/storage). Probe with a real write — but a
+    // quota failure still counts as available: the library can be
+    // read and pruned, and each save reports the full store itself
+    // instead of the editor claiming storage is blocked outright.
+    s.setItem(PROBE_KEY, "1");
+    s.removeItem(PROBE_KEY);
+    return true;
+  } catch (e) {
+    return isQuotaError(e);
+  }
 }
 
 function readJson<T>(key: string): T | null {
-  const s = storage();
+  const s = readableStorage();
   if (!s) return null;
   try {
     const raw = s.getItem(key);
@@ -72,7 +112,7 @@ function readJson<T>(key: string): T | null {
 }
 
 function writeJson(key: string, value: unknown): void {
-  const s = storage();
+  const s = readableStorage();
   if (!s) {
     throw new Error(
       "This browser is blocking local storage, so nothing could be saved. Copy a design bundle from Export to keep your work.",
@@ -80,9 +120,14 @@ function writeJson(key: string, value: unknown): void {
   }
   try {
     s.setItem(key, JSON.stringify(value));
-  } catch {
+  } catch (e) {
+    if (isQuotaError(e)) {
+      throw new Error(
+        "This site's browser storage is full, so that wasn't saved. Both Praesidium editors on this site share one storage quota, so the space may be taken by saved work in either. Download a JSON backup from Saved, then delete a design or two here or in the other editor and try again.",
+      );
+    }
     throw new Error(
-      "This browser's local storage is full or blocked, so that wasn't saved. Download a JSON backup from Saved, then delete a design or two and try again.",
+      "This browser is blocking local storage, so that wasn't saved. Copy a design bundle from Export to keep your work.",
     );
   }
 }
@@ -194,7 +239,6 @@ export const api = {
 
   async getPlace(_args: Record<string, never>): Promise<{
     canSave: boolean;
-    cacheKey: string | null;
     uiState: string | null;
     draft: string | null;
     updated_at: string | null;
@@ -202,9 +246,6 @@ export const api = {
     const place = readPlace();
     return {
       canSave: storageAvailable(),
-      // No separate browser cache in the static build: localStorage is
-      // the record, so there is no cache namespace to hand out.
-      cacheKey: null,
       uiState: place.uiState,
       draft: place.draft,
       updated_at: place.updated_at,
@@ -329,7 +370,38 @@ export function importBackupJson(text: string): { designCount: number } {
   };
   if (place.draft !== null) assertJsonObject(place.draft, "draft");
   if (place.uiState !== null) assertJsonObject(place.uiState, "interface state");
-  writeJson(DESIGNS_KEY, { nextId, designs } satisfies DesignsFile);
-  writeJson(PLACE_KEY, place);
+  // Two writes, one restore: if the second hits the quota, the first
+  // must not stand alone (new designs over the old draft, with an
+  // error claiming nothing was saved). Keep the raw previous values
+  // and put them back on any failure. Restoring them can't need more
+  // room than they already took once the half-written replacements
+  // are removed first.
+  const s = readableStorage();
+  const previousDesigns = s?.getItem(DESIGNS_KEY) ?? null;
+  const previousPlace = s?.getItem(PLACE_KEY) ?? null;
+  try {
+    writeJson(DESIGNS_KEY, { nextId, designs } satisfies DesignsFile);
+    writeJson(PLACE_KEY, place);
+  } catch (e) {
+    // No readable storage means the first write never landed either.
+    let rolledBack = !s;
+    try {
+      if (s) {
+        s.removeItem(DESIGNS_KEY);
+        s.removeItem(PLACE_KEY);
+        if (previousDesigns !== null) s.setItem(DESIGNS_KEY, previousDesigns);
+        if (previousPlace !== null) s.setItem(PLACE_KEY, previousPlace);
+        rolledBack = true;
+      }
+    } catch {
+      // fall through: the message below says so plainly
+    }
+    const reason = e instanceof Error ? e.message : "That backup couldn't be restored.";
+    throw new Error(
+      rolledBack
+        ? `${reason} Nothing was restored — your previous designs and draft are as they were.`
+        : `${reason} The restore also couldn't put your previous designs and draft back, so download a backup from Saved before changing anything else.`,
+    );
+  }
   return { designCount: designs.length };
 }

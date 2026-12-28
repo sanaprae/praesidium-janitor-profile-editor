@@ -880,34 +880,24 @@ export function App() {
   // stored (possibly recoverable) draft; once the user actually edits
   // the design, saving over it is their doing and proceeds.
   const corruptDraftRef = useRef(false);
-  const cacheKey = place.data?.cacheKey ?? null;
-  const stateRef = useRef({ config, preview, ui, canSave, hydrated, currentDesignId, cacheKey });
-  stateRef.current = { config, preview, ui, canSave, hydrated, currentDesignId, cacheKey };
+  // The last autosave failure already shown, so a full/blocked store
+  // warns once instead of re-noticing on every debounced retry.
+  const autosaveErrorRef = useRef("");
+  const stateRef = useRef({ config, preview, ui, canSave, hydrated, currentDesignId });
+  stateRef.current = { config, preview, ui, canSave, hydrated, currentDesignId };
 
   // Hydrate once from browser-local storage (draft + interface state,
   // via ./storage). There is no server and no account: this browser is
   // the only place the draft lives, which is why Saved offers a JSON
-  // backup. Legacy unkeyed cache entries from older builds are cleared,
-  // never read.
+  // backup. All localStorage access goes through ./storage, whose keys
+  // carry this app's full name as prefix — hosted beside the bio
+  // editor on one origin, this app must never touch unprefixed keys
+  // that could be the other editor's.
   useEffect(() => {
     if (hydrated || place.isPending) return;
     const data = place.data;
-    let draftJson: string | null = data?.draft ?? null;
-    let uiJson: string | null = data?.uiState ?? null;
-    try {
-      localStorage.removeItem("profile-css-draft");
-      localStorage.removeItem("profile-css-ui");
-    } catch {
-      // storage blocked; nothing to clear
-    }
-    if (!draftJson && !uiJson && data?.cacheKey) {
-      try {
-        draftJson = localStorage.getItem(`profile-css-draft:${data.cacheKey}`);
-        uiJson = localStorage.getItem(`profile-css-ui:${data.cacheKey}`);
-      } catch {
-        // storage blocked; defaults it is
-      }
-    }
+    const draftJson: string | null = data?.draft ?? null;
+    const uiJson: string | null = data?.uiState ?? null;
     // Restoring is not an edit: set state directly and start history
     // empty, so undo never reaches behind the draft that was loaded.
     const restored: EditorSnapshot = {
@@ -976,19 +966,11 @@ export function App() {
   // saved key. Interface-only changes save too, even while the design
   // is still the pristine default. The one exception: untouched
   // defaults standing in for a corrupt stored draft are never stamped
-  // over it (nor into the browser cache) until the design is edited;
+  // over it until the design is edited;
   // interface state still saves on its own in the meantime.
   useEffect(() => {
     if (!hydrated) return;
     const blockedDraft = corruptDraftRef.current && pristine;
-    if (cacheKey) {
-      try {
-        if (!blockedDraft) localStorage.setItem(`profile-css-draft:${cacheKey}`, draftJson);
-        localStorage.setItem(`profile-css-ui:${cacheKey}`, uiJson);
-      } catch {
-        // cache only; storage.ts is the record
-      }
-    }
     if (!canSave) return;
     const key = `${draftJson}\n${uiJson}`;
     if (key === lastSavedRef.current) return;
@@ -998,16 +980,28 @@ export function App() {
         .savePlace(blockedDraft ? { uiState: uiJson } : { draft: draftJson, uiState: uiJson })
         .then((r) => {
           if (!blockedDraft) corruptDraftRef.current = false;
+          autosaveErrorRef.current = "";
           setPlaceSavedAt(r.updated_at);
         })
-        .catch(() => {
+        .catch((e: unknown) => {
           // Forget the key so the pagehide flush retries this state;
           // leave it alone if a newer save has already claimed it.
           if (lastSavedRef.current === key) lastSavedRef.current = "";
+          // Autosave is the only thing keeping the draft here, so a
+          // failure (full shared quota, blocked storage) must not be
+          // silent — warn once per distinct failure, not per retry.
+          const message =
+            e instanceof Error
+              ? `Your draft isn't autosaving: ${e.message}`
+              : "Your draft isn't autosaving in this browser. Copy bio + style or a design bundle from Export to keep your work.";
+          if (autosaveErrorRef.current !== message) {
+            autosaveErrorRef.current = message;
+            setNotice(message);
+          }
         });
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [draftJson, uiJson, hydrated, canSave, pristine, cacheKey]);
+  }, [draftJson, uiJson, hydrated, canSave, pristine]);
 
   // Flush immediately when the page hides, so the last change before
   // leaving is durable — but only when something actually changed
@@ -1030,14 +1024,6 @@ export function App() {
         draft ===
         JSON.stringify({ config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null });
       const blockedDraft = corruptDraftRef.current && pristineDraft;
-      if (s.cacheKey) {
-        try {
-          if (!blockedDraft) localStorage.setItem(`profile-css-draft:${s.cacheKey}`, draft);
-          localStorage.setItem(`profile-css-ui:${s.cacheKey}`, uiState);
-        } catch {
-          // cache only; storage.ts is the record
-        }
-      }
       const args = blockedDraft ? { uiState } : { draft, uiState };
       const client =
         new TextEncoder().encode(JSON.stringify(args)).length <= 60_000 ? keepaliveApi : api;

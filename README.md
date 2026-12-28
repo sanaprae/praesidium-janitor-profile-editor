@@ -75,7 +75,12 @@ from any static host and any subpath without rebuilding:
 
 One caveat for visitors: because saving is browser-local, clearing site
 data erases saved designs, and each browser/device starts empty. The
-JSON backup in **Saved** is the way to move or keep a copy. A single
+JSON backup in **Saved** is the way to move or keep a copy. Hosted
+beside the Praesidium bio editor on the same GitHub Pages origin, the
+two editors share one browser storage quota (~5 MB) — their storage
+keys are separately prefixed so neither touches the other's data, but
+a full store can be either editor's doing; the editor says so when a
+save hits the limit instead of failing silently. A single
 design can also move as a bundle: **Export → Copy/Download design bundle
 (JSON)**, restored via **Export → Import a design bundle**.
 
