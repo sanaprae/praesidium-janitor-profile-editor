@@ -19,6 +19,7 @@
   Exports never import fonts; they only name families Janitor already has.
 - **Sana Praesidium** — the editor and its presets. The Vintermyr Winter
   preset comes from her Vintermyr project, which spawned these editors.
+  Support her work on [Ko-fi](https://ko-fi.com/sanaprae).
 
 ## Terms
 

@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, exportBackupJson, importBackupJson, keepaliveApi } from "./storage";
 
-// Support link slot: set this to a Ko-fi (or similar) URL to show a
-// support link in the credits footer. Empty = no link shown.
-const KOFI_URL = "";
+// Support link shown in the credits footer.
+const KOFI_URL = "https://ko-fi.com/sanaprae";
 import {
   BIO_MAX_LENGTH,
   DEFAULT_CONFIG,

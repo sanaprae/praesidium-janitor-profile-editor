@@ -88,6 +88,7 @@ tutorial workflow (Tezavrus, her teacher), the JanitorAI Code Collection
 contributors, Temani Afif's CSS Generators, and Google Fonts for preview
 rendering. The Vintermyr Winter preset comes from Sana Praesidium's
 Vintermyr project, which spawned these editors.
+Support Sana Praesidium on [Ko-fi](https://ko-fi.com/sanaprae).
 
 - **Code:** MIT — see [LICENSE](LICENSE). Use it, modify it, sell it;
   keep the copyright notice.
