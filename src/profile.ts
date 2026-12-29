@@ -882,7 +882,7 @@ export function isSeededBio(bio: string): boolean {
     t === DEFAULT_PREVIEW.bio.trim() ||
     // Earlier seeded wordings (pre-Markdown-link example).
     t ===
-      "Replace this sample with your real bio text. It is saved privately here, shown in the preview, and included when you copy bio + style — so updating the theme never has to eat it.\n\nLinks look like this: a link in your bio." ||
+      "Replace this sample with your real bio text. It is saved in this browser, shown in the preview, and included when you copy bio + style — so updating the theme never has to eat it.\n\nLinks look like this: a link in your bio." ||
     t ===
       "This is your about-me bio. The panel around it is .pp-uc-about-me — restyle the panel here; the words themselves come from your Janitor profile.\n\nLinks look like this: a link in your bio." ||
     t ===
@@ -1039,7 +1039,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Pastel Scrapbook",
     category: "Paper & craft",
-    blurb: "Cutecore scrapbook page: pink gingham, cream paper panels with washi-tape corners and stitched frames, taped and slightly rotated bot cards with white photo mats, big script name. Follow reads “Be my friend”.",
+    blurb: "Cutecore scrapbook page: pink gingham, cream paper panels with washi-tape corners and stitched frames, taped and slightly rotated bot cards with white photo mats, big script name, petals drifting down. Follow reads “Be my friend”.",
     config: preset("Pastel Scrapbook", {
       page: { bgType: "pattern", bg1: "#f9e9f0", bg2: "#f4dbe7", bg3: "#eecfde", pattern: "gingham", patternColor: "#e56b9f", patternOpacity: 42, textColor: "#4a2440", linkColor: "#b03060", font: fontValue("Pangolin"), selectionBg: "#e56b9f", selectionText: "#ffffff", scrollbarThumb: "#e8a7bf", scrollbarTrack: "#f7e8ee" },
       header: { bg1: "#fff5f8", bg2: "#ffe3ee", textColor: "#4a2440", logoColor: "#b03060", logoSubColor: "#c97b9d", borderColor: "#e8a7bf", searchBg: "#ffffff", searchText: "#4a2440", createBg: "#e56b9f", createText: "#ffffff" },
@@ -1052,6 +1052,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#ffe3ee", textColor: "#7a4a66", selectedBg: "#c23a74", selectedText: "#ffffff", indicatorColor: "#b03060", radius: 999, font: fontValue("Pangolin"), spacing: 0, transform: "none" },
       controls: { inputBg: "#ffffff", inputText: "#4a2440", inputBorder: "#e8a7bf", filterBg: "#ffe3ee", filterText: "#7a4a66", totalBg: "#e56b9f", totalText: "#ffffff", radius: 999 },
       cards: { hover: "peel", style: "standard", surface: "scrapbook", tape: true, tapeColor: "#f2a7c3", tapeAngle: -5, tapePosition: "center", bg1: "#fbf6ea", bg2: "#fbf6ea", borderColor: "#2c2623", borderWidth: 2, radius: 14, shadowColor: "#2c2623", shadowOpacity: 100, shadowBlur: 0, shadowY: 6, nameFont: fontValue("Pangolin"), nameColor: "#b03060", nameSize: 22, creatorColor: "#b03060", descColor: "#6b4259", tagBg: "#ffe3ee", tagText: "#7a4a66", tagBorder: "#e56b9f", tagRadius: 999, limitlessBg: "#b03060", limitlessText: "#ffffff", ribbonBg: "#c23a74", ribbonText: "#ffffff", tokenColor: "#8a5570", shelf: false, imageRadius: 10 },
+      atmosphere: { effect: "petals", color: "#f2b8cf", color2: "#e56b9f", density: "sparse", speed: "slow", opacity: 55, drift: "gentle", twinkle: false, depth: true },
       footer: { bg: "#fff5f8", textColor: "#8a5570", borderColor: "#e8a7bf" },
     }),
   },
@@ -1078,7 +1079,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Rocker",
     category: "Neon & night",
-    blurb: "A gig poster wall: red sunburst rays, black poster panels with red bands and halftone dots, huge blackletter name in red neon, bot cards as show posters with red title bands and stitched patch tags. Follow reads “Join the band”.",
+    blurb: "A gig poster wall: red sunburst rays, black poster panels with red bands and halftone dots, huge blackletter name in red neon, bot cards as show posters with red title bands and stitched patch tags, embers rising. Follow reads “Join the band”.",
     config: preset("Rocker", {
       page: { bgType: "pattern", bg1: "#141010", bg2: "#1e1214", bg3: "#0a0707", pattern: "rays", patternColor: "#8c2323", patternOpacity: 26, textColor: "#e6dfd5", linkColor: "#e05252", font: fontValue("DM Sans"), selectionBg: "#8c2323", selectionText: "#ffdf91", scrollbarThumb: "#c1272d", scrollbarTrack: "#0c0a0a" },
       header: { bg1: "#100d0d", bg2: "#0c0a0a", textColor: "#e6dfd5", logoColor: "#ffdf91", logoSubColor: "#e05252", borderColor: "#c1272d", searchBg: "#0c0a0a", searchText: "#e6dfd5", createBg: "#8c2323", createText: "#ffdf91", chrome: "neon" },
@@ -1091,6 +1092,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#100d0d", textColor: "#c4b8a8", selectedBg: "#8c2323", selectedText: "#ffdf91", indicatorColor: "#ffdf91", radius: 4, font: fontValue("Graduate"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#0c0a0a", inputText: "#e6dfd5", inputBorder: "#8c2323", filterBg: "#141212", filterText: "#e6dfd5", totalBg: "#8c2323", totalText: "#ffdf91", radius: 4 },
       cards: { style: "standard", surface: "poster", tagStyle: "patch", hover: "glow", imageFilter: "contrast", bg1: "#171212", bg2: "#100c0c", borderColor: "#c1272d", borderWidth: 2, radius: 3, nameFont: fontValue("Pirata One"), nameColor: "#ffdf91", nameSize: 24, creatorColor: "#e05252", creatorFont: fontValue("DM Sans"), descColor: "#d8cfc4", tagBg: "#1f1a1a", tagText: "#e6dfd5", tagBorder: "#c1272d", limitlessBg: "#8c2323", limitlessText: "#ffdf91", ribbonBg: "#8c2323", ribbonText: "#ffdf91", tokenColor: "#9a8a76", shelf: false, imageRadius: 2 },
+      atmosphere: { effect: "embers", color: "#ffb84d", color2: "#c1272d", density: "sparse", speed: "normal", opacity: 60, drift: "gentle", twinkle: true, depth: true },
       neon: { color: "#c1272d", intensity: 55, username: true, headings: true, cards: true },
       cursor: { page: "default", interactive: "crosshair", customUrl: "", hotspotX: 0, hotspotY: 0 },
       footer: { bg: "#0c0a0a", textColor: "#9a8a76", borderColor: "#8c2323" },
@@ -1139,7 +1141,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Dive Bar Jukebox",
     category: "Neon & night",
-    blurb: "A dive-bar jukebox: checkerboard dance floor, arched profile panel and bot cards ringed in pink and teal neon tubes with chrome bands, script name in amber neon, glossy coin-slot follow button. Follow reads “Drop a coin”.",
+    blurb: "A dive-bar jukebox: checkerboard dance floor, arched profile panel and bot cards ringed in pink and teal neon tubes with chrome bands, script name in amber neon, glossy coin-slot follow button, embers rising. Follow reads “Drop a coin”.",
     config: preset("Dive Bar Jukebox", {
       page: { bgType: "pattern", bg1: "#1a0a12", bg2: "#2a101c", bg3: "#0d0509", pattern: "checker", patternColor: "#ff5da2", patternOpacity: 16, textColor: "#f2e3d5", linkColor: "#ffb84d", font: fontValue("DM Sans"), selectionBg: "#ff5da2", selectionText: "#160a10", scrollbarThumb: "#ffb84d", scrollbarTrack: "#0d060a" },
       header: { bg1: "#220f19", bg2: "#14080f", textColor: "#f2e3d5", logoColor: "#ffb84d", logoSubColor: "#ff5da2", borderColor: "#ff5da2", searchBg: "#0d060a", searchText: "#f2e3d5", createBg: "#0f5e63", createText: "#d9f6f2", chrome: "neon" },
@@ -1152,6 +1154,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#1e0f16", textColor: "#d8b8c4", selectedBg: "#0f5e63", selectedText: "#d9f6f2", indicatorColor: "#ffb84d", radius: 999, font: fontValue("Graduate"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#0d060a", inputText: "#f2e3d5", inputBorder: "#8c2b4a", filterBg: "#1e0f16", filterText: "#f2e3d5", totalBg: "#b81e63", totalText: "#ffffff", radius: 999 },
       cards: { style: "standard", surface: "jukebox", hover: "pulse", bg1: "#2a1220", bg2: "#180a12", borderColor: "#ff5da2", radius: 14, nameFont: fontValue("Lobster"), nameColor: "#ffb84d", nameSize: 26, creatorColor: "#ff8fb8", creatorFont: fontValue("DM Sans"), descColor: "#ecd8cc", tagBg: "#0d060a", tagText: "#d9f6f2", tagBorder: "#0f5e63", tagRadius: 999, limitlessBg: "#b81e63", limitlessText: "#ffffff", ribbonBg: "#0f5e63", ribbonText: "#d9f6f2", tokenColor: "#c49aae", shelf: false, imageRadius: 10 },
+      atmosphere: { effect: "embers", color: "#ffb84d", color2: "#ff5a2a", density: "sparse", speed: "slow", opacity: 55, drift: "gentle", twinkle: true, depth: true },
       neon: { color: "#ff2e88", intensity: 68, username: true, headings: true, cards: true },
       footer: { bg: "#12080e", textColor: "#a87f92", borderColor: "#8c2b4a" },
     }),
@@ -1335,7 +1338,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Seance Polaroid",
     category: "Dark & horror",
-    blurb: "A seance: fog over slate, manor-framed profile panel, oval portrait, grayscale spirit photos with curled corners, parchment label bio. Follow reads “Call them back”.",
+    blurb: "A seance: fog over slate, manor-framed profile panel, oval portrait, grayscale spirit photos with curled corners, parchment label bio, pale sparkles drifting. Follow reads “Call them back”.",
     config: preset("Seance Polaroid", {
       page: { bgType: "pattern", bg1: "#14181a", bg2: "#1e262a", bg3: "#0c0f11", pattern: "fog", patternColor: "#8fa393", patternOpacity: 30, textColor: "#dfe6da", linkColor: "#a8c8a0", font: fontValue("Cardo"), selectionBg: "#2e4a3a", selectionText: "#e8eee4", scrollbarThumb: "#9aa39c", scrollbarTrack: "#0d1012" },
       header: { bg1: "#171d20", bg2: "#101416", textColor: "#dfe6da", logoColor: "#e8eee4", logoSubColor: "#8fa393", borderColor: "#3d4a42", searchBg: "#0d1012", searchText: "#dfe6da", createBg: "#2e4a3a", createText: "#e8eee4" },
@@ -1348,6 +1351,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#171d20", textColor: "#aebba9", selectedBg: "#2e4a3a", selectedText: "#e8eee4", indicatorColor: "#a8c8a0", radius: 999, font: fontValue("Cinzel"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#0d1012", inputText: "#dfe6da", inputBorder: "#3d4a42", filterBg: "#171d20", filterText: "#dfe6da", totalBg: "#2e4a3a", totalText: "#e8eee4", radius: 999 },
       cards: { style: "polaroid", polaroidTone: "spirit", bg1: "#d8dbd4", bg2: "#c9cdc6", tape: false, hover: "tilt", imageFilter: "grayscale", imageHoverColor: true, nameFont: fontValue("Cinzel"), nameColor: "#232a26", nameSize: 20, creatorColor: "#46564a", creatorFont: fontValue("Cardo"), descColor: "#232a26", descSize: 13, tagBg: "#e4e6e2", tagText: "#3d4a42", tagBorder: "#9aa39c", tagRadius: 2, limitlessBg: "#5e1a1e", limitlessText: "#f3e5cf", ribbonBg: "#2e4a3a", ribbonText: "#e8eee4", tokenColor: "#55645a", shelf: false, imageRadius: 2 },
+      atmosphere: { effect: "sparkles", color: "#eef3ea", color2: "#a8c8a0", density: "sparse", speed: "slow", opacity: 60, drift: "gentle", twinkle: true, depth: true },
       footer: { bg: "#101416", textColor: "#8fa393", borderColor: "#3d4a42" },
     }),
   },
@@ -1456,7 +1460,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Gothic Bone & Gold",
     category: "Dark & horror",
-    blurb: "Steampunk gothic: a gear-train page of brass rings, spokes, and pipe seams in sepia brown; riveted brass-plate panels with corner rivets, a pressure-gauge ring, and pipe sheen; bone text, gold-foil spaced capitals, drop caps by gaslight. Bot cards are riveted brass plates with round porthole art that spin like a flywheel on hover. Follow reads “Wind the mainspring”.",
+    blurb: "Steampunk gothic: a gear-train page of brass rings, spokes, and pipe seams in sepia brown; riveted brass-plate panels with corner rivets, a pressure-gauge ring, and pipe sheen; bone text, gold-foil spaced capitals, drop caps by gaslight, gold sparkles drifting. Bot cards are riveted brass plates with round porthole art that spin like a flywheel on hover. Follow reads “Wind the mainspring”.",
     config: preset("Gothic Bone & Gold", {
       page: { bgType: "pattern", bg1: "#241a10", bg2: "#171008", bg3: "#0d0906", pattern: "gears", patternColor: "#c9a35c", patternOpacity: 52, textColor: "#e8dcc0", linkColor: "#e8c877", font: fontValue("Crimson Text"), selectionBg: "#8a6428", selectionText: "#f6ecd4", scrollbarThumb: "#a8843c", scrollbarTrack: "#0d0906" },
       header: { bg1: "#2e2114", bg2: "#1c130a", textColor: "#e8dcc0", logoColor: "#f2e3bc", logoSubColor: "#c9a35c", borderColor: "#a8843c", searchBg: "#120c06", searchText: "#e8dcc0", createBg: "#8a6428", createText: "#f6ecd4", chrome: "none" },
@@ -1469,6 +1473,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#211709", textColor: "#cbbfa5", selectedBg: "#6e5218", selectedText: "#f6ecd4", indicatorColor: "#c9a35c", radius: 4, font: fontValue("Fraunces"), spacing: 20, transform: "uppercase" },
       controls: { inputBg: "#120c06", inputText: "#e8dcc0", inputBorder: "#7a6238", filterBg: "#211709", filterText: "#e8dcc0", totalBg: "#8a6428", totalText: "#f6ecd4", radius: 4 },
       cards: { style: "standard", surface: "brassplate", divider: "double", imageFilter: "sepia", imageHoverColor: true, bg1: "#382b1a", bg2: "#241a10", borderColor: "#c9a35c", borderWidth: 3, radius: 8, shadowColor: "#000000", shadowOpacity: 60, nameFont: fontValue("Fraunces"), nameColor: "#f0e2c0", nameSize: 21, creatorColor: "#c9a35c", creatorFont: fontValue("Crimson Text"), descColor: "#dcc9a0", tagBg: "#171008", tagText: "#d8c49a", tagBorder: "#7a6238", tagRadius: 4, limitlessBg: "#6e1423", limitlessText: "#f3e5cf", ribbonBg: "#6e5218", ribbonText: "#f6ecd4", tokenColor: "#b39b6d", shelf: false, imageRadius: 999, hover: "spin" },
+      atmosphere: { effect: "sparkles", color: "#ffd76a", color2: "#c9a35c", density: "sparse", speed: "slow", opacity: 55, drift: "gentle", twinkle: true, depth: true },
       footer: { bg: "#120c06", textColor: "#b39b6d", borderColor: "#7a6238" },
     })
   },
@@ -1572,7 +1577,7 @@ export const PRESETS: Preset[] = [
   {
     name: "Soft Rose",
     category: "Light & minimal",
-    blurb: "From the bio editor: a blush arch with swash headings — arched profile panel, bio, and bot cards in rose and cream, scalloped dotted dividers, drop cap. Follow reads “Write to me”.",
+    blurb: "From the bio editor: a blush arch with swash headings — arched profile panel, bio, and bot cards in rose and cream, scalloped dotted dividers, drop cap, petals drifting down. Follow reads “Write to me”.",
     config: preset("Soft Rose", {
       page: { bgType: "pattern", bg1: "#f9e8ea", bg2: "#f6dde1", bg3: "#f0ccd3", pattern: "dots", patternColor: "#ffffff", patternOpacity: 60, textColor: "#4f3540", linkColor: "#9c2f52", font: fontValue("Crimson Text"), selectionBg: "#b03a5e", selectionText: "#ffffff", scrollbarThumb: "#d88aa4", scrollbarTrack: "#f6dde1" },
       header: { bg1: "#fff7f8", bg2: "#fde6ec", textColor: "#4f3540", logoColor: "#7a2f4a", logoSubColor: "#b03a5e", borderColor: "#e3b3c2", searchBg: "#ffffff", searchText: "#4f3540", createBg: "#b03a5e", createText: "#ffffff", chrome: "none" },
@@ -1585,6 +1590,7 @@ export const PRESETS: Preset[] = [
       tabs: { bg: "#fbe9ee", textColor: "#7a4a5c", selectedBg: "#9c2f52", selectedText: "#ffffff", indicatorColor: "#b03a5e", radius: 999, font: fontValue("Crimson Text"), spacing: 0, transform: "none" },
       controls: { inputBg: "#ffffff", inputText: "#4f3540", inputBorder: "#e3b3c2", filterBg: "#fbe9ee", filterText: "#7a4a5c", totalBg: "#b03a5e", totalText: "#ffffff", radius: 999 },
       cards: { style: "standard", surface: "arch", divider: "dotted", bg1: "#fff7f8", bg2: "#fde6ec", borderColor: "#d88aa4", radius: 12, nameFont: fontValue("Berkshire Swash"), nameColor: "#7a2f4a", nameSize: 23, creatorColor: "#9c4a68", creatorFont: fontValue("Crimson Text"), descColor: "#5e4250", tagBg: "#fbe9ee", tagText: "#7a2f4a", tagBorder: "#d88aa4", tagRadius: 999, limitlessBg: "#9c2f52", limitlessText: "#ffffff", ribbonBg: "#9c2f52", ribbonText: "#ffffff", tokenColor: "#8a5a6e", shelf: false, imageRadius: 8, hover: "float" },
+      atmosphere: { effect: "petals", color: "#f2b8cf", color2: "#d88aa4", density: "sparse", speed: "slow", opacity: 50, drift: "gentle", twinkle: false, depth: true },
       footer: { bg: "#f6dde1", textColor: "#7a4a5c", borderColor: "#e3b3c2" },
     }),
   },
@@ -1781,6 +1787,68 @@ export const PRESETS: Preset[] = [
     }),
   },
 ];
+
+// ----------------------------------------------------- preset atmosphere
+// Every preset with a falling effect is two-in-one: with its
+// atmosphere on it applies exactly as authored; with it off the same
+// look applies with the particle overlay removed (effect "none") —
+// colors, card design, movement, and follow label untouched. The
+// choice is remembered per preset per person in the interface state
+// (presetAtmosphere), never in the exported CSS, and applying a
+// preset never mutates the PRESETS entries themselves.
+
+export const ATMOSPHERE_LABELS: Record<string, string> = {
+  none: "No particles",
+  snow: "Snow",
+  sparkles: "Sparkles",
+  embers: "Embers (rising)",
+  petals: "Petals",
+  rain: "Rain",
+  fireflies: "Fireflies",
+  dust: "Dust motes",
+};
+
+/**
+ * The config a preset applies with the given atmosphere choice. On:
+ * a clone of the preset exactly as authored. Off: the same clone with
+ * only the atmosphere effect set to "none" (its colors and settings
+ * stay, so turning it back on — or picking the effect again in the
+ * Atmosphere section — restores the authored look).
+ */
+export function configWithPresetAtmosphere(
+  config: ProfileConfig,
+  atmosphereOn: boolean,
+): ProfileConfig {
+  const cfg = structuredClone(config);
+  if (!atmosphereOn) cfg.atmosphere = { ...cfg.atmosphere, effect: "none" };
+  return cfg;
+}
+
+// -------------------------------------------------------- custom presets
+// A person's own presets, built in the wizard and kept apart from
+// saved designs: style only, never a bio. The stored config is
+// stripped of credit line and custom CSS — those belong to the
+// person's current work and are preserved across applying any preset,
+// built-in or their own, exactly as built-in applies preserve them.
+
+export interface CustomPreset {
+  id: number;
+  name: string;
+  category: "My presets";
+  blurb: string;
+  config: ProfileConfig;
+  updated_at: string;
+}
+
+export const MAX_CUSTOM_PRESETS = 50;
+
+/** A config as stored inside a custom preset: no credit, no custom CSS. */
+export function stripForCustomPreset(config: ProfileConfig): ProfileConfig {
+  const cfg = structuredClone(config);
+  cfg.credit = "";
+  cfg.customCss = "";
+  return cfg;
+}
 
 // ---------------------------------------------------------------- CSS rules
 

@@ -14,8 +14,9 @@ Not affiliated with JanitorAI.
 
 ## Using it
 
-1. Pick a preset in **Design** (search, category, ★ favorites, recent),
-   then adjust each part of the page. The mock profile updates live;
+1. Pick a preset in **Design** (search, category, ★ favorites, recent)
+   or build one with the **Preset wizard**, then adjust each part of
+   the page. The mock profile updates live;
    check the **Phone** preview width too — Janitor profiles clip badly
    around 576px.
 2. In **Export**, type your real bio text, then choose the copy that
@@ -56,7 +57,23 @@ with `pointer-events: none` so buttons, cards, and block/report stay
 clickable, and reduced-motion visitors see the particles static. A few
 presets ship with it on (Library and Haunted Victorian dust, Vintermyr
 and Swamp Winter snow, Rainy Noir rain, Graveyard and Greenhouse Horror
-fireflies); every other preset and older saved designs start with it off.
+fireflies, Seance Polaroid and Gothic Bone & Gold sparkles, Rocker and
+Dive Bar Jukebox embers, Pastel Scrapbook and Soft Rose petals); every
+other preset and older saved designs start with it off. Each such preset
+row in the preset browser has an **Atmosphere** toggle, remembered per
+preset: off applies the same look without the particles, on includes
+them. **Reset preset defaults** clears those choices.
+
+The **Preset wizard** (top of the Presets section) builds a combo step
+by step — base color theme (any of the 43 presets or one of your own),
+card design, movement (book open mode for book covers), atmosphere,
+optional follow label — with a live preview and an About Me character
+budget meter throughout, plus a Shuffle button for a sensible random
+combo. Finish applies it as one undo step (bio, credit line, and custom
+CSS kept), and can save it to **My presets**: your own preset library,
+separate from saved designs, style only (no bio), up to 50 presets,
+with apply/star/edit/delete in the preset browser. My presets ride
+along in the JSON backup; older backups without them still restore.
 
 Fonts in the picker are only families Janitor already loads on profile
 pages, so nothing needs importing. Selectors are stable `.pp-*` /

@@ -33,6 +33,20 @@ interface DesignsFile {
   designs: SavedDesign[];
 }
 
+export interface CustomPresetRecord {
+  id: number;
+  name: string;
+  category: "My presets";
+  blurb: string;
+  configJson: string;
+  updated_at: string;
+}
+
+interface CustomPresetsFile {
+  nextId: number;
+  presets: CustomPresetRecord[];
+}
+
 interface PlaceFile {
   draft: string | null;
   uiState: string | null;
@@ -41,6 +55,10 @@ interface PlaceFile {
 
 const STORAGE_PREFIX = "praesidium-janitor-profile-editor:";
 const DESIGNS_KEY = `${STORAGE_PREFIX}designs:v1`;
+// Own presets from the wizard, kept apart from saved designs: style
+// only, never a bio, capped so the shared quota stays manageable.
+export const CUSTOM_PRESETS_KEY = "praesidium-janitor-profile-editor:custom-presets:v1";
+export const MAX_CUSTOM_PRESETS = 50;
 const PLACE_KEY = `${STORAGE_PREFIX}place:v1`;
 const PROBE_KEY = `${STORAGE_PREFIX}probe`;
 
@@ -165,6 +183,29 @@ function readDesigns(): DesignsFile {
   return { nextId, designs };
 }
 
+function readCustomPresets(): CustomPresetsFile {
+  const file = readJson<Partial<CustomPresetsFile>>(CUSTOM_PRESETS_KEY);
+  const presets = Array.isArray(file?.presets)
+    ? file.presets.filter(
+        (preset): preset is CustomPresetRecord =>
+          typeof preset === "object" &&
+          preset !== null &&
+          typeof preset.id === "number" &&
+          typeof preset.name === "string" &&
+          typeof preset.configJson === "string" &&
+          typeof preset.updated_at === "string",
+      ).map((preset) => ({
+        ...preset,
+        category: "My presets" as const,
+        blurb: typeof preset.blurb === "string" ? preset.blurb : "",
+      }))
+    : [];
+  const maxId = presets.reduce((m, preset) => Math.max(m, preset.id), 0);
+  const nextId =
+    typeof file?.nextId === "number" && file.nextId > maxId ? file.nextId : maxId + 1;
+  return { nextId, presets };
+}
+
 function readPlace(): PlaceFile {
   const file = readJson<Partial<PlaceFile>>(PLACE_KEY);
   return {
@@ -237,6 +278,81 @@ export const api = {
     return { ok: true };
   },
 
+  async listCustomPresets(_args: Record<string, never>): Promise<{
+    presets: CustomPresetRecord[];
+    canSave: boolean;
+  }> {
+    const { presets } = readCustomPresets();
+    return {
+      presets: [...presets].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+      canSave: storageAvailable(),
+    };
+  },
+
+  async saveCustomPreset(args: {
+    id?: number;
+    name: string;
+    blurb: string;
+    configJson: string;
+  }): Promise<{ preset: CustomPresetRecord }> {
+    const name = args.name.trim();
+    if (!name) throw new Error("Give the preset a name first.");
+    if (name.length > 120) throw new Error("That preset name is too long (120 characters max).");
+    if (args.blurb.length > 400) throw new Error("That preset description is too long (400 characters max).");
+    if (args.configJson.length > MAX_PAYLOAD) {
+      throw new Error("That preset is too large to save in this browser.");
+    }
+    assertJsonObject(args.configJson, "preset");
+    const file = readCustomPresets();
+    const clash = file.presets.find(
+      (preset) => preset.id !== args.id && preset.name.toLowerCase() === name.toLowerCase(),
+    );
+    if (clash) {
+      throw new Error(
+        `You already have a preset named “${clash.name}”. Rename this one, or save it as “${name} custom”.`,
+      );
+    }
+    const now = new Date().toISOString();
+    if (args.id) {
+      const existing = file.presets.find((preset) => preset.id === args.id);
+      if (existing) {
+        existing.name = name;
+        existing.blurb = args.blurb;
+        existing.configJson = args.configJson;
+        existing.updated_at = now;
+        writeJson(CUSTOM_PRESETS_KEY, file);
+        return { preset: existing };
+      }
+      // Id not in this browser's presets: save as new.
+    }
+    if (file.presets.length >= MAX_CUSTOM_PRESETS) {
+      throw new Error(
+        `My presets holds ${MAX_CUSTOM_PRESETS} presets at most. Delete one before saving another.`,
+      );
+    }
+    const preset: CustomPresetRecord = {
+      id: file.nextId,
+      name,
+      category: "My presets",
+      blurb: args.blurb,
+      configJson: args.configJson,
+      updated_at: now,
+    };
+    file.nextId += 1;
+    file.presets.push(preset);
+    writeJson(CUSTOM_PRESETS_KEY, file);
+    return { preset };
+  },
+
+  async deleteCustomPreset(args: { id: number }): Promise<{ ok: boolean }> {
+    const file = readCustomPresets();
+    const before = file.presets.length;
+    file.presets = file.presets.filter((preset) => preset.id !== args.id);
+    if (file.presets.length === before) return { ok: false };
+    writeJson(CUSTOM_PRESETS_KEY, file);
+    return { ok: true };
+  },
+
   async getPlace(_args: Record<string, never>): Promise<{
     canSave: boolean;
     uiState: string | null;
@@ -289,6 +405,7 @@ export function exportBackupJson(): string {
       version: BACKUP_VERSION,
       exportedAt: new Date().toISOString(),
       designs: readDesigns(),
+      customPresets: readCustomPresets(),
       place: readPlace(),
     },
     null,
@@ -299,7 +416,7 @@ export function exportBackupJson(): string {
 /** Replace everything in this browser with a backup's contents.
  *  Validates the whole document before writing anything, so a bad
  *  file changes nothing. Throws a readable Error on any problem. */
-export function importBackupJson(text: string): { designCount: number } {
+export function importBackupJson(text: string): { designCount: number; presetCount: number } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -362,6 +479,54 @@ export function importBackupJson(text: string): { designCount: number } {
   if (typeof designsRaw?.nextId === "number" && designsRaw.nextId > nextId) {
     nextId = designsRaw.nextId;
   }
+  // Custom presets are optional in a backup: backups from before the
+  // wizard have none, and restoring one leaves My presets empty rather
+  // than failing. When present they validate like designs do.
+  const presetsRaw =
+    typeof root.customPresets === "object" && root.customPresets !== null
+      ? (root.customPresets as Record<string, unknown>)
+      : null;
+  const presetList = Array.isArray(presetsRaw?.presets) ? presetsRaw.presets : [];
+  if (presetList.length > MAX_CUSTOM_PRESETS) {
+    throw new Error(
+      `That backup holds more than ${MAX_CUSTOM_PRESETS} custom presets, so nothing was restored.`,
+    );
+  }
+  const presets: CustomPresetRecord[] = [];
+  for (const entry of presetList) {
+    if (typeof entry !== "object" || entry === null) {
+      throw new Error("That backup contains a preset that couldn't be read, so nothing was restored.");
+    }
+    const preset = entry as Record<string, unknown>;
+    if (
+      typeof preset.id !== "number" ||
+      typeof preset.name !== "string" ||
+      typeof preset.configJson !== "string" ||
+      preset.configJson.length > MAX_PAYLOAD
+    ) {
+      throw new Error("That backup contains a preset that couldn't be read, so nothing was restored.");
+    }
+    assertJsonObject(preset.configJson, "preset");
+    presets.push({
+      id: preset.id,
+      name: preset.name.slice(0, 120),
+      category: "My presets",
+      blurb: typeof preset.blurb === "string" ? preset.blurb.slice(0, 400) : "",
+      configJson: preset.configJson,
+      updated_at:
+        typeof preset.updated_at === "string" ? preset.updated_at : new Date().toISOString(),
+    });
+  }
+  const seenPresetIds = new Set<number>();
+  let nextPresetId = 1;
+  for (const preset of presets) {
+    if (seenPresetIds.has(preset.id)) preset.id = nextPresetId;
+    seenPresetIds.add(preset.id);
+    nextPresetId = Math.max(nextPresetId, preset.id + 1);
+  }
+  if (typeof presetsRaw?.nextId === "number" && presetsRaw.nextId > nextPresetId) {
+    nextPresetId = presetsRaw.nextId;
+  }
   const placeRaw =
     typeof root.place === "object" && root.place !== null
       ? (root.place as Record<string, unknown>)
@@ -387,9 +552,14 @@ export function importBackupJson(text: string): { designCount: number } {
   // are removed first.
   const s = readableStorage();
   const previousDesigns = s?.getItem(DESIGNS_KEY) ?? null;
+  const previousPresets = s?.getItem(CUSTOM_PRESETS_KEY) ?? null;
   const previousPlace = s?.getItem(PLACE_KEY) ?? null;
   try {
     writeJson(DESIGNS_KEY, { nextId, designs } satisfies DesignsFile);
+    writeJson(CUSTOM_PRESETS_KEY, {
+      nextId: nextPresetId,
+      presets,
+    } satisfies CustomPresetsFile);
     writeJson(PLACE_KEY, place);
   } catch (e) {
     // No readable storage means the first write never landed either.
@@ -397,8 +567,10 @@ export function importBackupJson(text: string): { designCount: number } {
     try {
       if (s) {
         s.removeItem(DESIGNS_KEY);
+        s.removeItem(CUSTOM_PRESETS_KEY);
         s.removeItem(PLACE_KEY);
         if (previousDesigns !== null) s.setItem(DESIGNS_KEY, previousDesigns);
+        if (previousPresets !== null) s.setItem(CUSTOM_PRESETS_KEY, previousPresets);
         if (previousPlace !== null) s.setItem(PLACE_KEY, previousPlace);
         rolledBack = true;
       }
@@ -412,5 +584,5 @@ export function importBackupJson(text: string): { designCount: number } {
         : `${reason} The restore also couldn't put your previous designs and draft back, so download a backup from Saved before changing anything else.`,
     );
   }
-  return { designCount: designs.length };
+  return { designCount: designs.length, presetCount: presets.length };
 }

@@ -5,6 +5,7 @@ import { api, exportBackupJson, importBackupJson, keepaliveApi } from "./storage
 // Support link shown in the credits footer.
 const KOFI_URL = "https://ko-fi.com/sanaprae";
 import {
+  ATMOSPHERE_LABELS,
   BIO_MAX_LENGTH,
   DEFAULT_CONFIG,
   DEFAULT_PREVIEW,
@@ -12,6 +13,7 @@ import {
   PRESETS,
   PRESET_CATEGORIES,
   cleanFollowLabel,
+  configWithPresetAtmosphere,
   contrastChecks,
   exportBioAndStyleBlock,
   exportCss,
@@ -23,9 +25,11 @@ import {
   previewCss,
   sanitizeConfig,
   sanitizePreview,
+  stripForCustomPreset,
   validateBioAndStyleBlock,
   validateCustomCss,
   validateStyleBlock,
+  type CustomPreset,
   type PreviewContent,
   type ProfileConfig,
 } from "./profile";
@@ -51,6 +55,11 @@ interface UiState {
   presetSort: "grouped" | "az";
   favoritePresets: string[];
   recentPresets: string[];
+  // Per-preset atmosphere choice, remembered per person: preset name
+  // (built-ins) or "mine:<id>" (custom presets) -> atmosphere on?
+  // Missing means on (the preset as authored). False applies the same
+  // preset with its falling effect removed. Never exported.
+  presetAtmosphere: Record<string, boolean>;
 }
 
 const DEFAULT_UI: UiState = {
@@ -66,6 +75,7 @@ const DEFAULT_UI: UiState = {
   presetSort: "grouped",
   favoritePresets: [],
   recentPresets: [],
+  presetAtmosphere: {},
 };
 
 // One undoable state of the design itself. Interface state (view, open
@@ -103,6 +113,14 @@ function sanitizeUi(raw: unknown): UiState {
     recentPresets: Array.isArray(r.recentPresets)
       ? r.recentPresets.filter((s): s is string => typeof s === "string").slice(0, 8)
       : [],
+    presetAtmosphere:
+      typeof r.presetAtmosphere === "object" && r.presetAtmosphere !== null
+        ? Object.fromEntries(
+            Object.entries(r.presetAtmosphere as Record<string, unknown>).filter(
+              (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+            ).slice(0, 120),
+          )
+        : {},
   };
 }
 
@@ -401,6 +419,52 @@ const SURFACE_OPTIONS: Array<
   },
 ];
 
+type OptionList = Array<[string, string] | { group: string; options: Array<[string, string]> }>;
+
+const CARD_STYLE_OPTIONS: OptionList = [
+  { group: "Everyday", options: [["standard", "Standard cards"], ["book", "Book covers"], ["polaroid", "Polaroid photos"]] },
+  { group: "Paper & print", options: [["tarot", "Tarot card"], ["playing", "Playing card"], ["trading", "Trading card (holographic)"], ["ticketstub", "Ticket stub"], ["postcard", "Postcard"], ["recipe", "Recipe card"], ["scroll", "Scroll"], ["wanted", "Wanted poster"]] },
+  { group: "Objects", options: [["vinyl", "Vinyl sleeve"], ["cassette", "Cassette tape"], ["phone", "Phone screen"], ["badge", "ID badge"], ["plaque", "Museum plaque"], ["potion", "Potion bottle"]] },
+  { group: "Dark & gothic", options: [["coffin", "Coffin"], ["keyhole", "Keyhole door"], ["stainedglass", "Stained glass window"]] },
+];
+
+const CARD_HOVER_OPTIONS: OptionList = [
+  { group: "Gentle", options: [["lift", "Lift"], ["tilt", "Lift + tilt"], ["glow", "Glow border"], ["pulse", "Glow pulse"], ["shine", "Shine sweep"], ["zoom", "Zoom plate"], ["float", "Float bob"], ["none", "None"]] },
+  { group: "Turn & open", options: [["flip", "Flip over"], ["open", "Open (hinged left)"], ["unfold", "Unfold"], ["curtain", "Curtain reveal"], ["drawer", "Drawer pull"], ["slide", "Slide reveal"], ["peel", "Peel corner"]] },
+  { group: "Swing & spin", options: [["swing", "Swing (hanging)"], ["spin", "Spin (coin / flywheel)"], ["shake", "Shake / rattle"]] },
+];
+
+const BOOK_OPEN_OPTIONS: Array<[string, string]> = [
+  ["spread", "Open page — fuller description"],
+  ["flip", "Flip over — back-cover description"],
+  ["lift", "Lift only — keep the short blurb"],
+];
+
+// Atmosphere choices with the swatch each starts from. "No particles"
+// sits on top: it is the plain, static choice, not an afterthought.
+const ATMOSPHERE_OPTIONS: Array<{ value: string; label: string; swatch: string }> = [
+  { value: "none", label: "No particles", swatch: "transparent" },
+  { value: "snow", label: "Snow", swatch: "#eef6ff" },
+  { value: "sparkles", label: "Sparkles", swatch: "#ffd76a" },
+  { value: "embers", label: "Embers (rising)", swatch: "#ff9a3c" },
+  { value: "petals", label: "Petals", swatch: "#f2b8cf" },
+  { value: "rain", label: "Rain", swatch: "#aeb9c6" },
+  { value: "fireflies", label: "Fireflies", swatch: "#d8e8a0" },
+  { value: "dust", label: "Dust motes", swatch: "#e8dcc4" },
+];
+
+// Starting colors when an atmosphere effect is first picked (the
+// Atmosphere section and the wizard share these).
+const ATMOSPHERE_LOOKS: Record<string, { color: string; color2: string; twinkle: boolean }> = {
+  snow: { color: "#eef6ff", color2: "#b8d4f0", twinkle: false },
+  sparkles: { color: "#ffd76a", color2: "#fff3c4", twinkle: true },
+  embers: { color: "#ff9a3c", color2: "#ff5a2a", twinkle: true },
+  petals: { color: "#f2b8cf", color2: "#e56b9f", twinkle: false },
+  rain: { color: "#aeb9c6", color2: "#7d99b5", twinkle: false },
+  fireflies: { color: "#d8e8a0", color2: "#8fae6a", twinkle: true },
+  dust: { color: "#e8dcc4", color2: "#c9a35c", twinkle: true },
+};
+
 const FILTER_OPTIONS: Array<[string, string]> = [
   ["none", "None"],
   ["grayscale", "Grayscale"],
@@ -430,21 +494,23 @@ function MockProfile({
   config,
   preview,
   phone,
+  scopeClass = "mock-profile-main",
 }: {
   config: ProfileConfig;
   preview: PreviewContent;
   phone: boolean;
+  scopeClass?: string;
 }) {
   const css = useMemo(
-    () => previewCss(config, ".mock-profile", phone),
-    [config, phone],
+    () => previewCss(config, `.${scopeClass}`, phone),
+    [config, phone, scopeClass],
   );
   const [following, setFollowing] = useState(false);
   const initial = (preview.username.trim()[0] ?? "?").toUpperCase();
   const bioParas = preview.bio.split(/\n\s*\n/).filter((p) => p.trim());
   return (
     <div
-      className={`mock-profile${phone ? " is-phone" : ""}`}
+      className={`mock-profile ${scopeClass}${phone ? " is-phone" : ""}`}
       style={phone ? { width: 360, maxWidth: "100%", margin: "0 auto" } : undefined}
       aria-label="Mock Janitor profile preview"
     >
@@ -660,6 +726,31 @@ export function App() {
   const queryClient = useQueryClient();
   const place = useQuery({ queryKey: ["place"], queryFn: () => api.getPlace({}) });
   const designsQuery = useQuery({ queryKey: ["designs"], queryFn: () => api.listDesigns({}) });
+  const customPresetsQuery = useQuery({
+    queryKey: ["customPresets"],
+    queryFn: () => api.listCustomPresets({}),
+  });
+  // Own presets, sanitized on the way in like every stored config.
+  const customPresets: CustomPreset[] = useMemo(
+    () =>
+      (customPresetsQuery.data?.presets ?? []).map((preset) => {
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(preset.configJson);
+        } catch {
+          parsed = null;
+        }
+        return {
+          id: preset.id,
+          name: preset.name,
+          category: "My presets" as const,
+          blurb: preset.blurb,
+          config: sanitizeConfig(parsed),
+          updated_at: preset.updated_at,
+        };
+      }),
+    [customPresetsQuery.data],
+  );
 
   const [config, setConfigState] = useState<ProfileConfig>(DEFAULT_CONFIG);
   const [preview, setPreviewState] = useState<PreviewContent>(DEFAULT_PREVIEW);
@@ -679,6 +770,10 @@ export function App() {
   // the old <style> block, bio untouched) and bio + style (replace the
   // whole About Me, bio included). Raw CSS stays available too.
   const [exportFormat, setExportFormat] = useState<"bioStyle" | "style" | "raw">("style");
+  // Preset wizard: closed, or open with an optional custom preset being
+  // edited (its id is replaced on save-as-preset). The wizard works on
+  // its own draft; cancelling leaves the current design untouched.
+  const [wizard, setWizard] = useState<{ editingId: number | null } | null>(null);
 
   // ---------------------------------------------------------- undo/redo
   // History is in-memory snapshots of the design state only. It is never
@@ -1080,6 +1175,26 @@ export function App() {
     onError: (e) => setNotice(e instanceof Error ? e.message : "Couldn't delete that design."),
   });
 
+  const saveCustomPreset = useMutation({
+    mutationFn: (args: { id?: number; name: string; blurb: string; configJson: string }) =>
+      api.saveCustomPreset(args),
+    onSuccess: (r) => {
+      setNotice(`Saved “${r.preset.name}” to My presets.`);
+      queryClient.invalidateQueries({ queryKey: ["customPresets"] });
+    },
+    onError: (e) =>
+      setNotice(e instanceof Error ? e.message : "Couldn't save that preset."),
+  });
+  const deleteCustomPreset = useMutation({
+    mutationFn: (id: number) => api.deleteCustomPreset({ id }),
+    onSuccess: (r) => {
+      setNotice(r.ok ? "Preset deleted from My presets." : "That preset was already gone.");
+      queryClient.invalidateQueries({ queryKey: ["customPresets"] });
+    },
+    onError: (e) =>
+      setNotice(e instanceof Error ? e.message : "Couldn't delete that preset."),
+  });
+
   // -------------------------------------------------------------- helpers
   const set = <K extends keyof ProfileConfig>(section: K, patch: Partial<ProfileConfig[K]>) => {
     const prev = editorRef.current.config;
@@ -1168,14 +1283,15 @@ export function App() {
     downloadText(styleBlock, `${themeSlug}-style-block.txt`, "text/plain", "<style> block");
   const downloadCss = () => downloadText(css, `${themeSlug}.css`, "text/css", "Raw CSS");
 
-  const applyPreset = (name: string) => {
-    const p = PRESETS.find((x) => x.name === name);
-    if (!p) return;
+  // Applying any preset — built-in, custom, or a wizard finish — keeps
+  // the person's bio text, credit line, and custom CSS. Only the theme
+  // changes, in one undo step.
+  const applyThemeConfig = (theme: ProfileConfig, notice: string) => {
     const prev = editorRef.current;
     commit(
       {
         config: {
-          ...structuredClone(p.config),
+          ...structuredClone(theme),
           credit: prev.config.credit,
           customCss: prev.config.customCss,
         },
@@ -1183,11 +1299,53 @@ export function App() {
       },
       null,
     );
+    setNotice(notice);
+  };
+
+  const applyPreset = (name: string, atmosphereOverride?: boolean) => {
+    const p = PRESETS.find((x) => x.name === name);
+    if (!p) return;
+    const atmosphereOn = atmosphereOverride ?? ui.presetAtmosphere[name] !== false;
+    applyThemeConfig(
+      configWithPresetAtmosphere(p.config, atmosphereOn),
+      atmosphereOn || p.config.atmosphere.effect === "none"
+        ? `Applied the ${name} preset. Your bio text, credit line, and custom CSS were kept.`
+        : `Applied the ${name} preset with its ${ATMOSPHERE_LABELS[p.config.atmosphere.effect]?.toLowerCase() ?? "falling effect"} off. Your bio text, credit line, and custom CSS were kept.`,
+    );
     setUi((u) => ({
       ...u,
       recentPresets: [name, ...u.recentPresets.filter((n) => n !== name)].slice(0, 8),
     }));
-    setNotice(`Applied the ${name} preset. Your bio text, credit line, and custom CSS were kept.`);
+  };
+
+  const applyCustomPreset = (preset: CustomPreset, atmosphereOverride?: boolean) => {
+    const atmosphereOn =
+      atmosphereOverride ?? ui.presetAtmosphere[`mine:${preset.id}`] !== false;
+    applyThemeConfig(
+      configWithPresetAtmosphere(preset.config, atmosphereOn),
+      `Applied your preset “${preset.name}”. Your bio text, credit line, and custom CSS were kept.`,
+    );
+    setUi((u) => ({
+      ...u,
+      recentPresets: [
+        `mine:${preset.id}`,
+        ...u.recentPresets.filter((n) => n !== `mine:${preset.id}`),
+      ].slice(0, 8),
+    }));
+  };
+
+  // Remember a preset's atmosphere choice. When that preset is the one
+  // currently applied (exactly, in either atmosphere state), the toggle
+  // re-applies it in the new state right away; an edited-since-applying
+  // design is never overwritten by flipping a toggle in the list.
+  const togglePresetAtmosphere = (key: string, on: boolean, reapply: (() => void) | null) => {
+    setUi((u) => ({ ...u, presetAtmosphere: { ...u.presetAtmosphere, [key]: on } }));
+    if (reapply) reapply();
+  };
+
+  const resetPresetAtmosphere = () => {
+    setUi((u) => ({ ...u, presetAtmosphere: {} }));
+    setNotice("Preset atmosphere choices reset — every preset applies with its falling effect on again.");
   };
 
   const toggleFavoritePreset = (name: string) =>
@@ -1243,10 +1401,10 @@ export function App() {
     if (!pendingBackup) return;
     restoringBackupRef.current = true;
     try {
-      const { designCount } = importBackupJson(pendingBackup.text);
+      const { designCount, presetCount } = importBackupJson(pendingBackup.text);
       setPendingBackup(null);
       setNotice(
-        `Backup restored: ${designCount} saved ${designCount === 1 ? "design" : "designs"}, draft, and preferences. Reloading so the editor opens on them…`,
+        `Backup restored: ${designCount} saved ${designCount === 1 ? "design" : "designs"}, ${presetCount} custom ${presetCount === 1 ? "preset" : "presets"}, draft, and preferences. Reloading so the editor opens on them…`,
       );
       window.setTimeout(() => window.location.reload(), 900);
     } catch (e) {
@@ -1431,7 +1589,7 @@ export function App() {
                 </button>
               </div>
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-[var(--dim)]">
-                <li>Pick a preset below (search, category, ★ favorites, recent), then adjust each part of the page top to bottom. The mock profile updates live; use the <strong className="text-[var(--text)]">Jump to section</strong> menu to skip around.</li>
+                <li>Pick a preset below (search, category, ★ favorites, recent), build your own with the <strong className="text-[var(--text)]">Preset wizard</strong>, then adjust each part of the page top to bottom. Presets with a falling effect (snow, sparkles, petals…) have an atmosphere toggle on their row, remembered per preset. The mock profile updates live; use the <strong className="text-[var(--text)]">Jump to section</strong> menu to skip around.</li>
                 <li><strong className="text-[var(--text)]">Undo/redo</strong> are in the header (<code>Ctrl/Cmd+Z</code>, add <code>Shift</code> to redo). Applying a preset is one step back.</li>
                 <li><strong className="text-[var(--text)]">Split</strong> keeps controls and preview side by side on wide windows. Check the <strong className="text-[var(--text)]">Phone</strong> preview width (above the mock) — Janitor profiles clip badly around 576px.</li>
                 <li>In <strong className="text-[var(--text)]">Export</strong>: <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the <em>whole</em> About Me (bio included); <strong className="text-[var(--text)]">Copy style only</strong> pastes over just the old <code>&lt;style&gt;…&lt;/style&gt;</code> block. <strong className="text-[var(--text)]">Replacing the whole About Me with style only eats your bio.</strong> Full pasting instructions live in Export.</li>
@@ -1455,6 +1613,17 @@ export function App() {
               setPreview={setPreview}
               sectionProps={sectionProps}
               applyPreset={applyPreset}
+              applyCustomPreset={applyCustomPreset}
+              customPresets={customPresets}
+              togglePresetAtmosphere={togglePresetAtmosphere}
+              resetPresetAtmosphere={resetPresetAtmosphere}
+              deleteCustomPreset={(id) => deleteCustomPreset.mutate(id)}
+              wizard={wizard}
+              setWizard={setWizard}
+              canSave={canSave}
+              saveCustomPreset={(args) => saveCustomPreset.mutateAsync(args)}
+              savingPreset={saveCustomPreset.isPending}
+              applyThemeConfig={applyThemeConfig}
               ui={ui}
               setUi={setUi}
               toggleFavoritePreset={toggleFavoritePreset}
@@ -2143,58 +2312,108 @@ function Subhead({ children }: { children: ReactNode }) {
 // $&, $', and $$ inside a credit line or custom CSS.
 const PRESET_CONFIG_JSON = new Map<string, string>();
 
+interface PresetRow {
+  key: string; // preset name (built-in) or "mine:<id>" (custom)
+  name: string;
+  category: string;
+  blurb: string;
+  config: ProfileConfig;
+  mine: CustomPreset | null;
+}
+
 function PresetBrowser({
   config,
   ui,
   setUi,
   applyPreset,
+  applyCustomPreset,
+  customPresets,
+  togglePresetAtmosphere,
+  resetPresetAtmosphere,
+  deleteCustomPreset,
   toggleFavoritePreset,
+  openWizard,
 }: {
   config: ProfileConfig;
   ui: UiState;
   setUi: (fn: (u: UiState) => UiState) => void;
-  applyPreset: (name: string) => void;
+  applyPreset: (name: string, atmosphereOverride?: boolean) => void;
+  applyCustomPreset: (preset: CustomPreset, atmosphereOverride?: boolean) => void;
+  customPresets: CustomPreset[];
+  togglePresetAtmosphere: (key: string, on: boolean, reapply: (() => void) | null) => void;
+  resetPresetAtmosphere: () => void;
+  deleteCustomPreset: (id: number) => void;
   toggleFavoritePreset: (name: string) => void;
+  openWizard: (editingId: number | null) => void;
 }) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const query = ui.presetQuery.trim().toLowerCase();
-  const matches = (name: string, category: string, blurb: string) =>
+  const matches = (row: PresetRow) =>
     !query ||
-    name.toLowerCase().includes(query) ||
-    category.toLowerCase().includes(query) ||
-    blurb.toLowerCase().includes(query);
-  let shown = PRESETS.filter((p) => matches(p.name, p.category, p.blurb));
+    row.name.toLowerCase().includes(query) ||
+    row.category.toLowerCase().includes(query) ||
+    row.blurb.toLowerCase().includes(query);
+  const allRows: PresetRow[] = [
+    ...customPresets.map((preset) => ({
+      key: `mine:${preset.id}`,
+      name: preset.name,
+      category: "My presets",
+      blurb: preset.blurb || "Your own preset, built in the wizard.",
+      config: preset.config,
+      mine: preset,
+    })),
+    ...PRESETS.map((p) => ({
+      key: p.name,
+      name: p.name,
+      category: p.category,
+      blurb: p.blurb,
+      config: p.config,
+      mine: null,
+    })),
+  ];
+  let shown = allRows.filter(matches);
   if (ui.presetCategory === "favorites") {
-    shown = shown.filter((p) => ui.favoritePresets.includes(p.name));
+    shown = shown.filter((row) => ui.favoritePresets.includes(row.key));
   } else if (ui.presetCategory === "recent") {
     shown = ui.recentPresets
-      .map((n) => shown.find((p) => p.name === n))
-      .filter((p): p is (typeof PRESETS)[number] => Boolean(p));
+      .map((key) => shown.find((row) => row.key === key))
+      .filter((row): row is PresetRow => Boolean(row));
   } else if (ui.presetCategory !== "all") {
-    shown = shown.filter((p) => p.category === ui.presetCategory);
+    shown = shown.filter((row) => row.category === ui.presetCategory);
   }
-  const grouped =
-    ui.presetSort === "grouped" && ui.presetCategory === "all" && !query;
+  const grouped = ui.presetSort === "grouped" && ui.presetCategory === "all" && !query;
   const sorted =
     ui.presetSort === "az" || ui.presetCategory === "favorites"
       ? [...shown].sort((x, y) => x.name.localeCompare(y.name))
       : shown;
-  const configJson = JSON.stringify({ ...config, credit: "", customCss: "" });
-  const isExact = (p: (typeof PRESETS)[number]) => {
-    let base = PRESET_CONFIG_JSON.get(p.name);
+  // Exact-match check on stripped JSON (credit/customCss blanked on
+  // both sides, no regex): is the current design this preset, in the
+  // atmosphere state its toggle currently says — or in the other one?
+  const strippedJson = (c: ProfileConfig) =>
+    JSON.stringify({ ...c, credit: "", customCss: "" });
+  const configJson = strippedJson(config);
+  const variantJson = (row: PresetRow, atmosphereOn: boolean) => {
+    const cacheKey = `${row.key}|${atmosphereOn ? "on" : "off"}|${row.mine?.updated_at ?? ""}`;
+    let base = PRESET_CONFIG_JSON.get(cacheKey);
     if (base === undefined) {
-      base = JSON.stringify({ ...p.config, credit: "", customCss: "" });
-      PRESET_CONFIG_JSON.set(p.name, base);
+      base = strippedJson(configWithPresetAtmosphere(row.config, atmosphereOn));
+      PRESET_CONFIG_JSON.set(cacheKey, base);
     }
-    return base === configJson;
+    return base;
   };
 
-  const row = (p: (typeof PRESETS)[number]) => {
-    const fav = ui.favoritePresets.includes(p.name);
-    const exact = isExact(p);
-    const edited = !exact && config.name === p.name;
+  const row = (r: PresetRow) => {
+    const fav = ui.favoritePresets.includes(r.key);
+    const atmosphereOn = ui.presetAtmosphere[r.key] !== false;
+    const hasAtmosphere = r.config.atmosphere.effect !== "none";
+    const exact = variantJson(r, atmosphereOn) === configJson;
+    const exactEither = exact || variantJson(r, !atmosphereOn) === configJson;
+    const edited = !exactEither && config.name === r.name;
+    const apply = (override?: boolean) =>
+      r.mine ? applyCustomPreset(r.mine, override) : applyPreset(r.name, override);
     return (
       <li
-        key={p.name}
+        key={r.key}
         className={`flex items-start rounded-lg border px-2.5 py-2 ${
           exact
             ? "border-[var(--accent)] bg-[var(--surface-2)]"
@@ -2203,13 +2422,13 @@ function PresetBrowser({
       >
         <button
           type="button"
-          onClick={() => applyPreset(p.name)}
-          aria-label={`Apply ${p.name} preset`}
+          onClick={() => apply()}
+          aria-label={`Apply ${r.name} preset`}
           className="min-w-0 flex-1 text-left"
         >
           <span className="flex flex-wrap items-center">
             <span className="flex items-center" aria-hidden>
-              {[p.config.page.bg1, p.config.box.bg1, p.config.buttons.followBg1, p.config.username.grad2].map(
+              {[r.config.page.bg1, r.config.box.bg1, r.config.buttons.followBg1, r.config.username.grad2].map(
                 (col, i) => (
                   <span
                     key={i}
@@ -2219,7 +2438,12 @@ function PresetBrowser({
                 ),
               )}
             </span>
-            <span className="font-semibold">{p.name}</span>
+            <span className="font-semibold">{r.name}</span>
+            {r.mine && (
+              <span className="ml-2 rounded-full border border-[var(--accent)] px-1.5 text-[11px] font-semibold text-[var(--accent)]">
+                my preset
+              </span>
+            )}
             {exact && (
               <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 text-[11px] font-semibold text-[var(--on-accent)]">
                 applied
@@ -2230,29 +2454,134 @@ function PresetBrowser({
                 edited since applying
               </span>
             )}
+            {hasAtmosphere && (
+              <span className="ml-2 rounded-full border border-[var(--border)] px-1.5 text-[11px] text-[var(--dim)]">
+                {ATMOSPHERE_LABELS[r.config.atmosphere.effect] ?? r.config.atmosphere.effect}
+                {atmosphereOn ? "" : " · off"}
+              </span>
+            )}
           </span>
           <span className="mt-0.5 line-clamp-2 block text-xs leading-snug text-[var(--dim)]">
-            {p.blurb}
+            {r.blurb}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={() => toggleFavoritePreset(p.name)}
-          aria-pressed={fav}
-          aria-label={fav ? `Remove ${p.name} from favorites` : `Star ${p.name} as a favorite`}
-          title={fav ? "Remove from favorites" : "Star as favorite"}
-          className={`ml-1 shrink-0 rounded-lg px-2 py-1 text-base ${
-            fav ? "text-[var(--accent)]" : "text-[var(--dim)]"
-          }`}
-        >
-          {fav ? "★" : "☆"}
-        </button>
+        <span className="ml-1 flex shrink-0 flex-col items-end">
+          <button
+            type="button"
+            onClick={() => toggleFavoritePreset(r.key)}
+            aria-pressed={fav}
+            aria-label={fav ? `Remove ${r.name} from favorites` : `Star ${r.name} as a favorite`}
+            title={fav ? "Remove from favorites" : "Star as favorite"}
+            className={`rounded-lg px-2 py-1 text-base ${
+              fav ? "text-[var(--accent)]" : "text-[var(--dim)]"
+            }`}
+          >
+            {fav ? "★" : "☆"}
+          </button>
+          {hasAtmosphere && (
+            <span className="flex items-center pb-0.5">
+              <span className="mr-1.5 text-[11px] text-[var(--dim)]">Atmosphere</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={atmosphereOn}
+                aria-label={`${r.name} atmosphere (${ATMOSPHERE_LABELS[r.config.atmosphere.effect] ?? r.config.atmosphere.effect})`}
+                title={
+                  atmosphereOn
+                    ? `Atmosphere on: applying ${r.name} includes its ${ATMOSPHERE_LABELS[r.config.atmosphere.effect]?.toLowerCase() ?? "falling effect"}. Turn off for the same look without it. Remembered for this preset.`
+                    : `Atmosphere off: applying ${r.name} skips its ${ATMOSPHERE_LABELS[r.config.atmosphere.effect]?.toLowerCase() ?? "falling effect"}. Turn on to include it. Remembered for this preset.`
+                }
+                onClick={() =>
+                  togglePresetAtmosphere(
+                    r.key,
+                    !atmosphereOn,
+                    exactEither ? () => apply(!atmosphereOn) : null,
+                  )
+                }
+                className={`relative h-6 w-11 rounded-full transition-colors ${
+                  atmosphereOn
+                    ? "bg-[var(--accent)]"
+                    : "border border-[var(--border)] bg-[var(--surface-2)]"
+                }`}
+              >
+                <span
+                  className={`absolute top-[2px] rounded-full bg-white transition-all ${
+                    atmosphereOn ? "left-[24px]" : "left-[2px]"
+                  }`}
+                  style={{ height: 18, width: 18 }}
+                />
+              </button>
+            </span>
+          )}
+          {r.mine &&
+            (confirmDeleteId === r.mine.id ? (
+              <span className="flex items-center pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteCustomPreset(r.mine!.id);
+                    setConfirmDeleteId(null);
+                  }}
+                  aria-label={`Confirm delete my preset ${r.name}`}
+                  className="rounded-lg px-1.5 py-1 text-xs font-semibold text-[var(--danger)]"
+                >
+                  Delete?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  aria-label={`Keep my preset ${r.name}`}
+                  className="rounded-lg px-1.5 py-1 text-xs text-[var(--dim)]"
+                >
+                  Keep
+                </button>
+              </span>
+            ) : (
+              <span className="flex items-center pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => openWizard(r.mine!.id)}
+                  aria-label={`Edit my preset ${r.name} in the wizard`}
+                  className="rounded-lg px-1.5 py-1 text-xs text-[var(--dim)] underline"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(r.mine!.id)}
+                  aria-label={`Delete my preset ${r.name}`}
+                  className="rounded-lg px-1.5 py-1 text-xs text-[var(--dim)] underline"
+                >
+                  Delete
+                </button>
+              </span>
+            ))}
+        </span>
       </li>
     );
   };
 
+  const hasAtmosphereChoices = Object.keys(ui.presetAtmosphere).length > 0;
   return (
     <div>
+      <div className="flex flex-wrap items-center pb-2">
+        <button
+          type="button"
+          onClick={() => openWizard(null)}
+          className="mr-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-sm font-semibold text-[var(--on-accent)]"
+        >
+          Preset wizard — build your own
+        </button>
+        {hasAtmosphereChoices && (
+          <button
+            type="button"
+            onClick={resetPresetAtmosphere}
+            className="text-sm text-[var(--dim)] underline"
+          >
+            Reset preset defaults
+          </button>
+        )}
+      </div>
       <div className="flex flex-wrap items-center">
         <input
           type="search"
@@ -2268,7 +2597,8 @@ function PresetBrowser({
           onChange={(e) => setUi((u) => ({ ...u, presetCategory: e.target.value }))}
           className="mb-2 mr-2 px-2 py-2 text-sm"
         >
-          <option value="all">All categories ({PRESETS.length})</option>
+          <option value="all">All categories ({allRows.length})</option>
+          <option value="My presets">My presets ({customPresets.length})</option>
           <option value="favorites">★ Favorites ({ui.favoritePresets.length})</option>
           <option value="recent">Recently applied ({ui.recentPresets.length})</option>
           {PRESET_CATEGORIES.map((cat) => (
@@ -2290,18 +2620,22 @@ function PresetBrowser({
         </select>
       </div>
       <p className="pb-2 text-xs text-[var(--dim)]" role="status">
-        {shown.length} of {PRESETS.length} presets
+        {shown.length} of {allRows.length} presets
         {query ? ` matching “${ui.presetQuery.trim()}”` : ""}. Tap a preset to apply it;
         your bio text, credit line, and custom CSS are kept, and undo brings the
-        previous look back.
+        previous look back. Presets with a falling effect have an Atmosphere
+        toggle — off applies the same look without the particles, and the
+        choice is remembered for that preset.
       </p>
       {shown.length === 0 ? (
         <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-3 text-sm text-[var(--dim)]">
-          {ui.presetCategory === "favorites" && !query
-            ? "No favorites yet — tap ☆ on any preset to star it here."
-            : ui.presetCategory === "recent" && !query
-              ? "Nothing applied yet in this editor — presets you apply land here."
-              : "No presets match that search."}
+          {ui.presetCategory === "My presets" && !query
+            ? "No presets of your own yet — the Preset wizard builds one and saves it here, style only, no bio."
+            : ui.presetCategory === "favorites" && !query
+              ? "No favorites yet — tap ☆ on any preset to star it here."
+              : ui.presetCategory === "recent" && !query
+                ? "Nothing applied yet in this editor — presets you apply land here."
+                : "No presets match that search."}
           {(query || ui.presetCategory !== "all") && (
             <button
               type="button"
@@ -2315,8 +2649,8 @@ function PresetBrowser({
       ) : (
         <div className="max-h-[540px] overflow-y-auto pr-1">
           {grouped ? (
-            PRESET_CATEGORIES.map((cat) => {
-              const inCat = shown.filter((p) => p.category === cat);
+            ["My presets", ...PRESET_CATEGORIES].map((cat) => {
+              const inCat = shown.filter((r) => r.category === cat);
               if (!inCat.length) return null;
               return (
                 <div key={cat}>
@@ -2336,6 +2670,824 @@ function PresetBrowser({
   );
 }
 
+// ---------------------------------------------------------- preset wizard
+// Step flow over its own draft config: color theme (base preset) ->
+// card design -> movement (book open mode for book cards) ->
+// atmosphere -> follow label -> apply / save as my preset. The draft
+// previews live at every step in its own mock; the current design is
+// untouched until Apply, which is a single commit (one undo step)
+// preserving bio, credit line, and custom CSS. Cancel discards the
+// draft — the design you had is exactly the design you keep.
+
+const WIZARD_STEPS = [
+  "Color theme",
+  "Card design",
+  "Movement",
+  "Atmosphere",
+  "Follow label",
+  "Apply / save",
+] as const;
+
+function hexLuminance(hex: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m || !m[1]) return 0;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+function pickRandom<T>(items: readonly T[]): T {
+  return items[Math.floor(Math.random() * items.length)] as T;
+}
+
+function flattenOptions(options: OptionList): Array<[string, string]> {
+  return options.flatMap((o) => (Array.isArray(o) ? [o] : o.options));
+}
+
+function ChoiceButton({
+  selected,
+  label,
+  onClick,
+  swatch,
+}: {
+  selected: boolean;
+  label: string;
+  onClick: () => void;
+  swatch?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={`flex items-center rounded-lg border px-2.5 py-2 text-left text-sm ${
+        selected
+          ? "border-[var(--accent)] bg-[var(--surface-2)] font-semibold"
+          : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+      }`}
+    >
+      {swatch !== undefined && (
+        <span
+          aria-hidden
+          className="mr-2 inline-block h-3.5 w-3.5 shrink-0 rounded-full border border-black/30"
+          style={{
+            background:
+              swatch === "transparent"
+                ? "repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 0/8px 8px"
+                : swatch,
+          }}
+        />
+      )}
+      <span className="min-w-0">{label}</span>
+      {selected && <span aria-hidden className="ml-auto pl-2 text-[var(--accent)]">✓</span>}
+    </button>
+  );
+}
+
+function PresetWizard({
+  config,
+  preview,
+  phone,
+  customPresets,
+  editingId,
+  presetAtmosphere,
+  canSave,
+  savingPreset,
+  saveCustomPreset,
+  applyThemeConfig,
+  closeWizard,
+}: {
+  config: ProfileConfig;
+  preview: PreviewContent;
+  phone: boolean;
+  customPresets: CustomPreset[];
+  editingId: number | null;
+  presetAtmosphere: Record<string, boolean>;
+  canSave: boolean;
+  savingPreset: boolean;
+  saveCustomPreset: (args: {
+    id?: number;
+    name: string;
+    blurb: string;
+    configJson: string;
+  }) => Promise<unknown>;
+  applyThemeConfig: (theme: ProfileConfig, notice: string) => void;
+  closeWizard: () => void;
+}) {
+  const editing = editingId !== null
+    ? customPresets.find((preset) => preset.id === editingId) ?? null
+    : null;
+  const [step, setStep] = useState(0);
+  const [baseKey, setBaseKey] = useState<string>(
+    editing
+      ? `mine:${editing.id}`
+      : (PRESETS.find((p) => p.name === config.name)?.name ?? ""),
+  );
+  const [baseName, setBaseName] = useState<string>(editing?.name ?? config.name ?? "");
+  const [draft, setDraft] = useState<ProfileConfig>(() =>
+    stripForCustomPreset(sanitizeConfig(editing ? editing.config : config)),
+  );
+  const [baseQuery, setBaseQuery] = useState("");
+  const [keepJanitorLabels, setKeepJanitorLabels] = useState(
+    () =>
+      (editing?.config ?? config).buttons.followLabel === "" &&
+      (editing?.config ?? config).buttons.followingLabel === "",
+  );
+  const [saveName, setSaveName] = useState(editing?.name ?? "");
+  const [saveBlurb, setSaveBlurb] = useState(editing?.blurb ?? "");
+  const [replaceId, setReplaceId] = useState<number | null>(null);
+  const [saveFailed, setSaveFailed] = useState("");
+  // The wizard mock lives in the controls column: on a narrow window
+  // that column is phone-width, so the mock takes phone rules there
+  // whatever the main preview width says — desktop rules crammed into
+  // 390px wrap the username one syllable per line.
+  const [narrowWindow, setNarrowWindow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches,
+  );
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setNarrowWindow(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  // The preview (and the character budget) include the credit line and
+  // custom CSS that applying preserves, so what you see and count is
+  // what Export will produce. The draft itself stays stripped.
+  const previewConfig = useMemo(
+    () => ({ ...draft, credit: config.credit, customCss: config.customCss }),
+    [draft, config.credit, config.customCss],
+  );
+  const styleLength = useMemo(
+    () => exportStyleBlock(previewConfig).length,
+    [previewConfig],
+  );
+  const bioLength = preview.bio.length;
+  const overBudget = styleLength > 68_000;
+  const followIssues = followLabelIssues(draft);
+  const followBlocked = followIssues.some((issue) => issue.level === "error");
+
+  const patch = <K extends keyof ProfileConfig>(section: K, part: Partial<ProfileConfig[K]>) =>
+    setDraft((d) => ({ ...d, [section]: { ...(d[section] as object), ...part } }));
+
+  const chooseBase = (key: string, name: string, baseConfig: ProfileConfig) => {
+    setBaseKey(key);
+    setBaseName(name);
+    setDraft(
+      stripForCustomPreset(
+        configWithPresetAtmosphere(baseConfig, presetAtmosphere[key] !== false),
+      ),
+    );
+    setKeepJanitorLabels(
+      baseConfig.buttons.followLabel === "" && baseConfig.buttons.followingLabel === "",
+    );
+  };
+
+  // Shuffle a sensible combo: a base theme, a card design that suits
+  // its family, movement that suits the design, and an atmosphere that
+  // reads on its background (light pages get petals/sparkles/none,
+  // dark pages the glowing ones). Follow label comes from the base.
+  const shuffle = () => {
+    const bases: Array<{ key: string; name: string; category: string; config: ProfileConfig }> = [
+      ...PRESETS.map((p) => ({ key: p.name, name: p.name, category: p.category, config: p.config })),
+      ...customPresets.map((preset) => ({
+        key: `mine:${preset.id}`,
+        name: preset.name,
+        category: "My presets",
+        config: preset.config,
+      })),
+    ];
+    const base = pickRandom(bases);
+    const next = stripForCustomPreset(structuredClone(base.config));
+    const dark = hexLuminance(next.page.bg1) < 0.45;
+    const cardPool =
+      base.category === "Library & books"
+        ? ["book", "standard", "tarot", "scroll"]
+        : base.category === "Dark & horror"
+          ? ["coffin", "keyhole", "tarot", "stainedglass", "standard", "polaroid"]
+          : base.category === "Paper & craft"
+            ? ["polaroid", "postcard", "recipe", "ticketstub", "standard", "scroll"]
+            : base.category === "Retro & messengers"
+              ? ["phone", "cassette", "vinyl", "trading", "standard"]
+              : base.category === "Neon & night"
+                ? ["standard", "trading", "playing", "badge", "plaque"]
+                : ["standard", "polaroid", "postcard", "plaque", "tarot"];
+    next.cards = { ...next.cards, style: pickRandom(cardPool) };
+    if (next.cards.style === "book") {
+      next.cards = { ...next.cards, bookOpenMode: pickRandom(["spread", "flip", "lift"]) };
+    } else if (next.cards.style === "polaroid") {
+      next.cards = { ...next.cards, hover: pickRandom(["tilt", "lift", "peel", "none"]), hoverLift: true };
+    } else {
+      const hover = pickRandom([
+        "lift", "tilt", "glow", "shine", "zoom", "float", "flip", "open",
+        "unfold", "curtain", "drawer", "slide", "swing", "spin", "none",
+      ]);
+      next.cards = { ...next.cards, hover, hoverLift: hover !== "none" };
+    }
+    const atmospherePool = dark
+      ? ["none", "sparkles", "embers", "fireflies", "dust", "snow", "rain"]
+      : ["none", "petals", "sparkles", "dust", "snow"];
+    const effect = pickRandom(atmospherePool);
+    next.atmosphere = {
+      ...next.atmosphere,
+      effect,
+      ...(ATMOSPHERE_LOOKS[effect] ?? {}),
+      density: "sparse",
+      speed: effect === "rain" ? "fast" : "slow",
+      drift: "gentle",
+      opacity: 55,
+      depth: true,
+    };
+    setBaseKey(base.key);
+    setBaseName(base.name);
+    setDraft(next);
+    setKeepJanitorLabels(
+      next.buttons.followLabel === "" && next.buttons.followingLabel === "",
+    );
+  };
+
+  const trimmedSaveName = saveName.trim();
+  const builtInClash = PRESETS.some(
+    (p) => p.name.toLowerCase() === trimmedSaveName.toLowerCase(),
+  );
+  const customClash = customPresets.find(
+    (preset) =>
+      preset.id !== editingId &&
+      preset.id !== replaceId &&
+      preset.name.toLowerCase() === trimmedSaveName.toLowerCase(),
+  );
+  const nameClash = trimmedSaveName !== "" && (builtInClash || Boolean(customClash));
+  const applyName = trimmedSaveName || draft.name || baseName || "Wizard mix";
+
+  const finishApplyOnly = () => {
+    applyThemeConfig(
+      { ...draft, name: applyName },
+      `Applied your wizard mix${baseName ? ` based on ${baseName}` : ""}. Your bio text, credit line, and custom CSS were kept — one undo brings the previous look back.`,
+    );
+    closeWizard();
+  };
+
+  const finishApplyAndSave = async () => {
+    if (!trimmedSaveName || nameClash || followBlocked) return;
+    setSaveFailed("");
+    const named = { ...draft, name: trimmedSaveName };
+    try {
+      await saveCustomPreset({
+        id: replaceId ?? editingId ?? undefined,
+        name: trimmedSaveName,
+        blurb: saveBlurb.trim(),
+        configJson: JSON.stringify(stripForCustomPreset(named)),
+      });
+    } catch (e) {
+      // The mutation already notices; keep the wizard open so the name
+      // can be fixed without rebuilding the combo.
+      setSaveFailed(e instanceof Error ? e.message : "That preset couldn't be saved.");
+      return;
+    }
+    applyThemeConfig(
+      named,
+      `Saved “${trimmedSaveName}” to My presets and applied it. Your bio text, credit line, and custom CSS were kept.`,
+    );
+    closeWizard();
+  };
+
+  const baseRows = [
+    ...customPresets.map((preset) => ({
+      key: `mine:${preset.id}`,
+      name: preset.name,
+      category: "My presets",
+      config: preset.config,
+    })),
+    ...PRESETS.map((p) => ({ key: p.name, name: p.name, category: p.category, config: p.config })),
+  ].filter(
+    (base) =>
+      !baseQuery.trim() ||
+      base.name.toLowerCase().includes(baseQuery.trim().toLowerCase()) ||
+      base.category.toLowerCase().includes(baseQuery.trim().toLowerCase()),
+  );
+
+  return (
+    <div className="rounded-xl border border-[var(--accent)]/60 bg-[var(--surface)] p-3">
+      <div className="flex flex-wrap items-center">
+        <h3 className="mr-2 text-[15px] font-semibold">
+          {editing ? `Edit “${editing.name}”` : "Preset wizard"}
+        </h3>
+        <button
+          type="button"
+          onClick={shuffle}
+          className="mr-2 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+        >
+          Shuffle a combo
+        </button>
+        <button
+          type="button"
+          onClick={closeWizard}
+          className="ml-auto text-sm text-[var(--dim)] underline"
+        >
+          Cancel
+        </button>
+      </div>
+      <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
+        Pick each part; the preview updates as you go. Nothing changes in
+        your design until Apply, and Cancel keeps the design you had.
+      </p>
+
+      <ol className="flex flex-wrap pt-2" aria-label="Wizard steps">
+        {WIZARD_STEPS.map((label, i) => (
+          <li key={label} className="mb-1.5 mr-1.5">
+            <button
+              type="button"
+              aria-current={step === i ? "step" : undefined}
+              onClick={() => setStep(i)}
+              className={`rounded-full px-2.5 py-1 text-xs ${
+                step === i
+                  ? "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+                  : "border border-[var(--border)] text-[var(--dim)]"
+              }`}
+            >
+              {i + 1}. {label}
+            </button>
+          </li>
+        ))}
+      </ol>
+
+      <div
+        className="mt-1 max-h-[300px] overflow-y-auto rounded-xl sm:max-h-[360px]"
+        aria-label="Wizard live preview"
+      >
+        <MockProfile
+          config={previewConfig}
+          preview={preview}
+          phone={phone || narrowWindow}
+          scopeClass="mock-profile-wizard"
+        />
+      </div>
+      <div className="pt-2" role="status" aria-label="About Me character budget">
+        <div className="flex flex-wrap justify-between text-xs text-[var(--dim)]">
+          <span>
+            Style block {styleLength.toLocaleString()} chars · bio {bioLength.toLocaleString()} ·{" "}
+            {(styleLength + bioLength).toLocaleString()} of ~70,000 About Me budget
+          </span>
+          {overBudget && (
+            <span className="font-semibold text-[var(--warn)]">
+              Over the 68,000 warning line — Janitor may cut the end.
+            </span>
+          )}
+        </div>
+        <div
+          className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-2)]"
+          aria-hidden
+        >
+          <div
+            className={`h-full rounded-full ${overBudget ? "bg-[var(--warn)]" : "bg-[var(--accent)]"}`}
+            style={{ width: `${Math.min(100, ((styleLength + bioLength) / 70_000) * 100)}%` }}
+          />
+        </div>
+      </div>
+
+      <div className="pt-3">
+        {step === 0 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">1. Color theme — start from a preset</h4>
+            <p className="pb-2 text-xs text-[var(--dim)]">
+              The base brings its colors, fonts, surfaces, and follow label.
+              Card design, movement, and atmosphere are yours to change in
+              the next steps. Your own presets are listed first.
+            </p>
+            <input
+              type="search"
+              aria-label="Search base presets"
+              value={baseQuery}
+              onChange={(e) => setBaseQuery(e.target.value)}
+              placeholder="Search themes…"
+              className="mb-2 w-full px-3 py-2 text-sm"
+            />
+            <div className="max-h-64 overflow-y-auto pr-1">
+              <ul className="space-y-1.5">
+                {baseRows.map((base) => (
+                  <li key={base.key}>
+                    <button
+                      type="button"
+                      aria-pressed={baseKey === base.key}
+                      onClick={() => chooseBase(base.key, base.name, base.config)}
+                      className={`flex w-full items-center rounded-lg border px-2.5 py-2 text-left text-sm ${
+                        baseKey === base.key
+                          ? "border-[var(--accent)] bg-[var(--surface-2)] font-semibold"
+                          : "border-[var(--border)] bg-[var(--surface)]"
+                      }`}
+                    >
+                      <span className="flex items-center" aria-hidden>
+                        {[base.config.page.bg1, base.config.box.bg1, base.config.buttons.followBg1].map(
+                          (col, i) => (
+                            <span
+                              key={i}
+                              className="mr-1 inline-block h-3 w-3 rounded-full border border-black/30"
+                              style={{ background: col }}
+                            />
+                          ),
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{base.name}</span>
+                      <span className="pl-2 text-xs text-[var(--dim)]">{base.category}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {baseRows.length === 0 && (
+                <p className="text-sm text-[var(--dim)]">No themes match that search.</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {step === 1 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">2. Card design — what bot cards look like</h4>
+            <p className="pb-2 text-xs text-[var(--dim)]">
+              The design owns the silhouette and ornaments; the base theme's
+              card colors and fonts stay.
+            </p>
+            {CARD_STYLE_OPTIONS.map((group) =>
+              Array.isArray(group) ? null : (
+                <div key={group.group}>
+                  <h5 className="pt-2 pb-1 text-xs font-bold text-[var(--accent)]">{group.group}</h5>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {group.options.map(([value, label]) => (
+                      <ChoiceButton
+                        key={value}
+                        label={label}
+                        selected={draft.cards.style === value}
+                        onClick={() => patch("cards", { style: value })}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ),
+            )}
+            {draft.cards.style === "polaroid" && (
+              <Select
+                label="Polaroid tone"
+                value={draft.cards.polaroidTone}
+                options={[["cream", "Cream"], ["aged", "Aged evidence"], ["black", "Matte black zine"], ["spirit", "Spirit (curled)"]]}
+                onChange={(v) => patch("cards", { polaroidTone: v })}
+              />
+            )}
+          </div>
+        )}
+
+        {step === 2 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">3. Movement — what cards do on hover</h4>
+            {draft.cards.style === "book" ? (
+              <>
+                <p className="pb-2 text-xs text-[var(--dim)]">
+                  Book covers have their own opening instead of the generic
+                  movement list. Hover the preview books to see it.
+                </p>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {BOOK_OPEN_OPTIONS.map(([value, label]) => (
+                    <ChoiceButton
+                      key={value}
+                      label={label}
+                      selected={draft.cards.bookOpenMode === value}
+                      onClick={() => patch("cards", { bookOpenMode: value })}
+                    />
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="pb-2 text-xs text-[var(--dim)]">
+                  Hover or tab to a card in the preview to try it. Touch
+                  visitors lose nothing but the motion.
+                </p>
+                {CARD_HOVER_OPTIONS.map((group) =>
+                  Array.isArray(group) ? null : (
+                    <div key={group.group}>
+                      <h5 className="pt-2 pb-1 text-xs font-bold text-[var(--accent)]">{group.group}</h5>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {group.options.map(([value, label]) => (
+                          <ChoiceButton
+                            key={value}
+                            label={label}
+                            selected={draft.cards.hover === value}
+                            onClick={() =>
+                              patch("cards", { hover: value, hoverLift: value !== "none" })
+                            }
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ),
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {step === 3 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">4. Atmosphere — falling particles</h4>
+            <p className="pb-2 text-xs text-[var(--dim)]">
+              Pure CSS over the whole page; clicks pass through, and
+              reduced-motion visitors see them standing still.
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {ATMOSPHERE_OPTIONS.map((option) => (
+                <ChoiceButton
+                  key={option.value}
+                  label={option.label}
+                  swatch={option.swatch}
+                  selected={draft.atmosphere.effect === option.value}
+                  onClick={() =>
+                    patch("atmosphere", {
+                      effect: option.value,
+                      ...(ATMOSPHERE_LOOKS[option.value] ?? {}),
+                    })
+                  }
+                />
+              ))}
+            </div>
+            {draft.atmosphere.effect !== "none" && (
+              <div className="pt-2">
+                <Slider
+                  label="Intensity (opacity)"
+                  value={draft.atmosphere.opacity}
+                  min={10}
+                  max={100}
+                  unit="%"
+                  onChange={(v) => patch("atmosphere", { opacity: v })}
+                />
+                <Select
+                  label="Density"
+                  value={draft.atmosphere.density}
+                  options={[["sparse", "Sparse"], ["medium", "Medium"], ["heavy", "Heavy"]]}
+                  onChange={(v) => patch("atmosphere", { density: v })}
+                />
+                <Select
+                  label="Speed"
+                  value={draft.atmosphere.speed}
+                  options={[["slow", "Slow"], ["normal", "Normal"], ["fast", "Fast"]]}
+                  onChange={(v) => patch("atmosphere", { speed: v })}
+                />
+                <Select
+                  label="Drift"
+                  value={draft.atmosphere.drift}
+                  options={[["straight", "Straight"], ["gentle", "Gentle"], ["windy", "Windy"]]}
+                  onChange={(v) => patch("atmosphere", { drift: v })}
+                />
+                <Toggle
+                  label="Twinkle (gentle pulse)"
+                  value={draft.atmosphere.twinkle}
+                  onChange={(v) => patch("atmosphere", { twinkle: v })}
+                />
+                <Toggle
+                  label="Depth layer (slower second layer)"
+                  value={draft.atmosphere.depth}
+                  onChange={(v) => patch("atmosphere", { depth: v })}
+                />
+                <ColorField
+                  label="Particle color"
+                  value={draft.atmosphere.color}
+                  onChange={(v) => patch("atmosphere", { color: v })}
+                />
+                {draft.atmosphere.depth && (
+                  <ColorField
+                    label="Depth color"
+                    value={draft.atmosphere.color2}
+                    onChange={(v) => patch("atmosphere", { color2: v })}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {step === 4 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">5. Follow label — optional</h4>
+            <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+              Starts from the base theme's label. Relabeling is visual only —
+              screen readers still announce “Follow” / “Following”, and
+              block/report wording is refused.
+            </p>
+            <Toggle
+              label="Keep Janitor's Follow / Following"
+              value={keepJanitorLabels}
+              onChange={(v) => {
+                setKeepJanitorLabels(v);
+                if (v) patch("buttons", { followLabel: "", followingLabel: "" });
+              }}
+            />
+            {!keepJanitorLabels && (
+              <>
+                <Row label="Follow label">
+                  <input
+                    type="text"
+                    aria-label="Wizard follow button label"
+                    value={draft.buttons.followLabel}
+                    maxLength={40}
+                    placeholder="Follow"
+                    onChange={(e) => patch("buttons", { followLabel: e.target.value })}
+                    className="w-44 px-2 py-1.5 text-sm"
+                  />
+                </Row>
+                <Row label="Following label">
+                  <input
+                    type="text"
+                    aria-label="Wizard following button label"
+                    value={draft.buttons.followingLabel}
+                    maxLength={40}
+                    placeholder="Following"
+                    onChange={(e) => patch("buttons", { followingLabel: e.target.value })}
+                    className="w-44 px-2 py-1.5 text-sm"
+                  />
+                </Row>
+              </>
+            )}
+            <p className="pt-1 text-xs text-[var(--dim)]" role="status">
+              Button will read “
+              {cleanFollowLabel(draft.buttons.followLabel) || "Follow"}” / “
+              {cleanFollowLabel(draft.buttons.followingLabel) || "Following"}”.
+            </p>
+            {followIssues.map((issue) => (
+              <p key={issue.message} className="pt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                {issue.message}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {step === 5 && (
+          <div>
+            <h4 className="pb-1 text-sm font-semibold">6. Apply / save</h4>
+            <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--dim)]">
+              <li>Base theme: <span className="text-[var(--text)]">{baseName || "current design"}</span></li>
+              <li>
+                Cards:{" "}
+                <span className="text-[var(--text)]">
+                  {flattenOptions(CARD_STYLE_OPTIONS).find(([v]) => v === draft.cards.style)?.[1] ?? draft.cards.style}
+                </span>
+                {" · "}
+                {draft.cards.style === "book"
+                  ? BOOK_OPEN_OPTIONS.find(([v]) => v === draft.cards.bookOpenMode)?.[1]
+                  : flattenOptions(CARD_HOVER_OPTIONS).find(([v]) => v === draft.cards.hover)?.[1] ?? draft.cards.hover}
+              </li>
+              <li>
+                Atmosphere:{" "}
+                <span className="text-[var(--text)]">
+                  {ATMOSPHERE_LABELS[draft.atmosphere.effect] ?? draft.atmosphere.effect}
+                </span>
+              </li>
+              <li>
+                Follow reads “
+                {cleanFollowLabel(draft.buttons.followLabel) || "Follow"}”
+              </li>
+            </ul>
+            <p className="pt-2 text-xs leading-relaxed text-[var(--dim)]">
+              Applying keeps your bio text, credit line, and custom CSS, and
+              is one undo step. Saving puts the combo in My presets — style
+              only, no bio, no credit line, no custom CSS — where it applies,
+              stars, and toggles like any preset.
+            </p>
+            <Row label="Preset name">
+              <input
+                type="text"
+                aria-label="My preset name"
+                value={saveName}
+                maxLength={120}
+                placeholder={`${baseName || "My"} mix`}
+                onChange={(e) => {
+                  setSaveName(e.target.value);
+                  setReplaceId(null);
+                  setSaveFailed("");
+                }}
+                className="w-52 px-2 py-1.5 text-sm"
+              />
+            </Row>
+            <Row label="Short description">
+              <input
+                type="text"
+                aria-label="My preset description"
+                value={saveBlurb}
+                maxLength={400}
+                placeholder="What this look is (optional)"
+                onChange={(e) => setSaveBlurb(e.target.value)}
+                className="w-52 px-2 py-1.5 text-sm"
+              />
+            </Row>
+            {nameClash && (
+              <div className="rounded-lg border border-[var(--warn)] px-3 py-2 text-sm" role="alert">
+                <p>
+                  {builtInClash
+                    ? `“${trimmedSaveName}” is a built-in preset name.`
+                    : `You already have a preset named “${customClash?.name}”.`}{" "}
+                  Rename it above, or:
+                </p>
+                <div className="flex flex-wrap pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaveName(`${trimmedSaveName} custom`);
+                      setReplaceId(null);
+                    }}
+                    className="mb-1 mr-2 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+                  >
+                    Save as “{trimmedSaveName} custom”
+                  </button>
+                  {customClash && (
+                    <button
+                      type="button"
+                      onClick={() => setReplaceId(customClash.id)}
+                      className="mb-1 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
+                    >
+                      Replace “{customClash.name}”
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {replaceId !== null && !nameClash && (
+              <p className="pt-1 text-xs text-[var(--dim)]" role="status">
+                Saving will replace your existing preset with this combo.
+              </p>
+            )}
+            {saveFailed && (
+              <p className="pt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                {saveFailed}
+              </p>
+            )}
+            {!canSave && (
+              <p className="pt-1 text-xs text-[var(--warn)]">
+                This view isn't signed in, so the combo can't be saved to My
+                presets here — Apply still works, and Export can copy it.
+              </p>
+            )}
+            {followBlocked && (
+              <p className="pt-1 text-xs font-semibold text-[var(--danger)]" role="alert">
+                Fix the follow label in step 5 before applying.
+              </p>
+            )}
+            <div className="flex flex-wrap pt-3">
+              <button
+                type="button"
+                disabled={followBlocked}
+                onClick={finishApplyOnly}
+                className="mb-2 mr-2 rounded-lg border border-[var(--border)] px-4 py-2.5 font-semibold disabled:opacity-40"
+              >
+                Apply only
+              </button>
+              <button
+                type="button"
+                disabled={
+                  followBlocked || !canSave || !trimmedSaveName || nameClash || savingPreset
+                }
+                onClick={() => void finishApplyAndSave()}
+                className="mb-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] disabled:opacity-40"
+              >
+                {savingPreset ? "Saving…" : "Apply + save to My presets"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center pt-3">
+        <button
+          type="button"
+          disabled={step === 0}
+          onClick={() => setStep((s) => Math.max(0, s - 1))}
+          className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm disabled:opacity-40"
+        >
+          Back
+        </button>
+        <span className="mx-auto text-xs text-[var(--dim)]">
+          Step {step + 1} of {WIZARD_STEPS.length}
+        </span>
+        {step < WIZARD_STEPS.length - 1 ? (
+          <button
+            type="button"
+            onClick={() => setStep((s) => Math.min(WIZARD_STEPS.length - 1, s + 1))}
+            className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)]"
+          >
+            Next
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={closeWizard}
+            className="rounded-lg border border-[var(--border)] px-4 py-2 text-sm"
+          >
+            Close wizard
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function DesignPanel({
   config: c,
   preview,
@@ -2344,6 +3496,17 @@ function DesignPanel({
   setPreview,
   sectionProps,
   applyPreset,
+  applyCustomPreset,
+  customPresets,
+  togglePresetAtmosphere,
+  resetPresetAtmosphere,
+  deleteCustomPreset,
+  wizard,
+  setWizard,
+  canSave,
+  saveCustomPreset,
+  savingPreset,
+  applyThemeConfig,
   ui,
   setUi,
   toggleFavoritePreset,
@@ -2354,7 +3517,23 @@ function DesignPanel({
   setConfig: (fn: (c: ProfileConfig) => ProfileConfig) => void;
   setPreview: (fn: (p: PreviewContent) => PreviewContent) => void;
   sectionProps: (title: string) => { title: string; open: boolean; onToggle: () => void };
-  applyPreset: (name: string) => void;
+  applyPreset: (name: string, atmosphereOverride?: boolean) => void;
+  applyCustomPreset: (preset: CustomPreset, atmosphereOverride?: boolean) => void;
+  customPresets: CustomPreset[];
+  togglePresetAtmosphere: (key: string, on: boolean, reapply: (() => void) | null) => void;
+  resetPresetAtmosphere: () => void;
+  deleteCustomPreset: (id: number) => void;
+  wizard: { editingId: number | null } | null;
+  setWizard: (wizard: { editingId: number | null } | null) => void;
+  canSave: boolean;
+  saveCustomPreset: (args: {
+    id?: number;
+    name: string;
+    blurb: string;
+    configJson: string;
+  }) => Promise<unknown>;
+  savingPreset: boolean;
+  applyThemeConfig: (theme: ProfileConfig, notice: string) => void;
   ui: UiState;
   setUi: (fn: (u: UiState) => UiState) => void;
   toggleFavoritePreset: (name: string) => void;
@@ -2413,14 +3592,37 @@ function DesignPanel({
         </button>
       </div>
       <GroupHeading>Start</GroupHeading>
-      <Section {...sectionProps("Presets")} hint="Complete looks, organized by category">
-        <PresetBrowser
-          config={c}
-          ui={ui}
-          setUi={setUi}
-          applyPreset={applyPreset}
-          toggleFavoritePreset={toggleFavoritePreset}
-        />
+      <Section {...sectionProps("Presets")} hint="Complete looks, organized by category — or build your own">
+        {wizard ? (
+          <PresetWizard
+            key={wizard.editingId ?? "new"}
+            config={c}
+            preview={preview}
+            phone={ui.previewWidth === "phone" || ui.splitView}
+            customPresets={customPresets}
+            editingId={wizard.editingId}
+            presetAtmosphere={ui.presetAtmosphere}
+            canSave={canSave}
+            savingPreset={savingPreset}
+            saveCustomPreset={saveCustomPreset}
+            applyThemeConfig={applyThemeConfig}
+            closeWizard={() => setWizard(null)}
+          />
+        ) : (
+          <PresetBrowser
+            config={c}
+            ui={ui}
+            setUi={setUi}
+            applyPreset={applyPreset}
+            applyCustomPreset={applyCustomPreset}
+            customPresets={customPresets}
+            togglePresetAtmosphere={togglePresetAtmosphere}
+            resetPresetAtmosphere={resetPresetAtmosphere}
+            deleteCustomPreset={deleteCustomPreset}
+            toggleFavoritePreset={toggleFavoritePreset}
+            openWizard={(editingId) => setWizard({ editingId })}
+          />
+        )}
       </Section>
 
       <GroupHeading>Page frame</GroupHeading>
@@ -2487,18 +3689,9 @@ function DesignPanel({
       <Section {...sectionProps("Atmosphere")} hint="Falling weather / particles over the whole page">
         <Select label="Effect" value={c.atmosphere.effect}
           options={[["none", "None"], ["snow", "Snow"], ["sparkles", "Sparkles"], ["embers", "Embers (rising)"], ["petals", "Petals"], ["rain", "Rain"], ["fireflies", "Fireflies"], ["dust", "Dust motes"]]}
-          onChange={(v) => {
-            const look: Record<string, { color: string; color2: string; twinkle: boolean }> = {
-              snow: { color: "#eef6ff", color2: "#b8d4f0", twinkle: false },
-              sparkles: { color: "#ffd76a", color2: "#fff3c4", twinkle: true },
-              embers: { color: "#ff9a3c", color2: "#ff5a2a", twinkle: true },
-              petals: { color: "#f2b8cf", color2: "#e56b9f", twinkle: false },
-              rain: { color: "#aeb9c6", color2: "#7d99b5", twinkle: false },
-              fireflies: { color: "#d8e8a0", color2: "#8fae6a", twinkle: true },
-              dust: { color: "#e8dcc4", color2: "#c9a35c", twinkle: true },
-            };
-            set("atmosphere", { effect: v, ...(look[v] ?? {}) });
-          }} />
+          onChange={(v) =>
+            set("atmosphere", { effect: v, ...(ATMOSPHERE_LOOKS[v] ?? {}) })
+          } />
         {c.atmosphere.effect !== "none" && (
           <>
             <ColorField label="Particle color" value={c.atmosphere.color}
@@ -2816,12 +4009,7 @@ function DesignPanel({
       <Section {...sectionProps("Bot cards")} hint="The character cards — design, movement, colors, text">
         <Subhead>Design & movement</Subhead>
         <Select label="Card style" value={c.cards.style}
-          options={[
-            { group: "Everyday", options: [["standard", "Standard cards"], ["book", "Book covers"], ["polaroid", "Polaroid photos"]] },
-            { group: "Paper & print", options: [["tarot", "Tarot card"], ["playing", "Playing card"], ["trading", "Trading card (holographic)"], ["ticketstub", "Ticket stub"], ["postcard", "Postcard"], ["recipe", "Recipe card"], ["scroll", "Scroll"], ["wanted", "Wanted poster"]] },
-            { group: "Objects", options: [["vinyl", "Vinyl sleeve"], ["cassette", "Cassette tape"], ["phone", "Phone screen"], ["badge", "ID badge"], ["plaque", "Museum plaque"], ["potion", "Potion bottle"]] },
-            { group: "Dark & gothic", options: [["coffin", "Coffin"], ["keyhole", "Keyhole door"], ["stainedglass", "Stained glass window"]] },
-          ]}
+          options={CARD_STYLE_OPTIONS}
           onChange={(v) => set("cards", { style: v })} />
         {!["book", "standard", "polaroid"].includes(c.cards.style) && (
           <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
@@ -2843,11 +4031,7 @@ function DesignPanel({
             onChange={(v) => set("cards", { polaroidTone: v })} />
         )}
         <Select label="Card hover movement" value={c.cards.hover}
-          options={[
-            { group: "Gentle", options: [["lift", "Lift"], ["tilt", "Lift + tilt"], ["glow", "Glow border"], ["pulse", "Glow pulse"], ["shine", "Shine sweep"], ["zoom", "Zoom plate"], ["float", "Float bob"], ["none", "None"]] },
-            { group: "Turn & open", options: [["flip", "Flip over"], ["open", "Open (hinged left)"], ["unfold", "Unfold"], ["curtain", "Curtain reveal"], ["drawer", "Drawer pull"], ["slide", "Slide reveal"], ["peel", "Peel corner"]] },
-            { group: "Swing & spin", options: [["swing", "Swing (hanging)"], ["spin", "Spin (coin / flywheel)"], ["shake", "Shake / rattle"]] },
-          ]}
+          options={CARD_HOVER_OPTIONS}
           onChange={(v) => set("cards", { hover: v, hoverLift: v !== "none" })} />
         {c.cards.style === "book" && (
           <p className="pt-1 text-xs leading-relaxed text-[var(--dim)]">
@@ -2895,7 +4079,7 @@ function DesignPanel({
               onChange={(v) => set("cards", { bookWidth: v })} />
             <ColorField label="Gold foil (gilt)" value={c.cards.giltColor} onChange={(v) => set("cards", { giltColor: v })} />
             <Select label="When a book opens (hover / keyboard focus)" value={c.cards.bookOpenMode}
-              options={[["spread", "Open page — fuller description"], ["flip", "Flip over — back-cover description"], ["lift", "Lift only — keep the short blurb"]]}
+              options={BOOK_OPEN_OPTIONS}
               onChange={(v) => set("cards", { bookOpenMode: v })} />
             {c.cards.bookOpenMode === "flip" && (
               <Slider label="Opened description height" value={c.cards.bookOpenHeight} min={180} max={420} unit="px"
