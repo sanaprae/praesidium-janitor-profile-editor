@@ -308,7 +308,6 @@
 .mock-profile.is-phone .pp-cc-avatar { height: 120px; }
 .mock-profile.is-phone .mock-follow-row { justify-content: center; }
 
-
 /* Atmosphere overlay in the mock: the exported body:before/body:after
    layers are fixed to the viewport on Janitor; in the preview they
    pin to the mock instead and clip to its rounded frame. */
@@ -319,4 +318,223 @@
      exported z-index 9998/9999 would paint over the editor header
      while the tall mock scrolls under it. */
   z-index: 5 !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mock Chub profile: structural layout only, mirroring live chub.ai  */
+/* (left profile column ~25%, tabs + card grid right; stacked on     */
+/* phone). Colors/type come from the generated Chub CSS injected     */
+/* after this stylesheet, scoped to .mock-chub — the same rules      */
+/* that get exported. Default dark surfaces below are Chub's plain    */
+/* look, so unthemed parts read as Chub, not as the editor.          */
+/* ------------------------------------------------------------------ */
+
+.mock-chub {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  text-align: left;
+  background: #141414;
+  color: #e5e0d8;
+}
+.mock-chub:before,
+.mock-chub:after {
+  position: absolute !important;
+  z-index: 5 !important;
+}
+.mock-chub .chub-nav {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  background: #001529;
+  color: #fff;
+  position: relative;
+  z-index: 1;
+}
+.mock-chub .chub-nav > * + * { margin-left: 16px; }
+.mock-chub .chub-logo { font-weight: 700; font-size: 19px; white-space: nowrap; }
+.mock-chub .chub-search {
+  flex: 1;
+  min-width: 0;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mock-chub .chub-nav-link { font-size: 14px; white-space: nowrap; }
+.mock-chub .chub-body {
+  display: flex;
+  align-items: flex-start;
+  padding: 20px;
+  position: relative;
+  z-index: 1;
+}
+.mock-chub .chub-column { width: 25%; min-width: 0; padding-right: 22px; box-sizing: border-box; }
+.mock-chub .chub-main { width: 75%; min-width: 0; }
+.mock-chub .ant-avatar {
+  width: 100px;
+  height: 100px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  font-weight: 700;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.mock-chub .ant-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mock-chub h5.ant-typography,
+.mock-chub div.ant-typography-h5 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 12px 0 6px;
+  overflow-wrap: anywhere;
+}
+.mock-chub .mr-4 { font-size: 14px; margin-right: 12px; }
+.mock-chub .chub-counts { display: flex; align-items: center; flex-wrap: wrap; }
+.mock-chub .ant-btn-variant-outlined {
+  border: 1px solid #424242;
+  background: #141414;
+  color: inherit;
+  border-radius: 4px;
+  font-size: 14px;
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.mock-chub .praesidium-bio { margin-top: 14px; overflow-wrap: anywhere; }
+.mock-chub .praesidium-bio p:last-child { margin-bottom: 0 !important; }
+.mock-chub .chub-block-row { margin-top: 14px; }
+.mock-chub .chub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+.mock-chub .chub-tab {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 15px;
+  padding: 8px 14px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.mock-chub .chub-tab[aria-selected="true"] {
+  opacity: 1;
+  box-shadow: inset 0 -2px 0 #7d63ff;
+}
+.mock-chub .chub-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px 0 4px;
+  font-size: 14px;
+}
+.mock-chub .chub-controls > * { margin-right: 12px; margin-bottom: 8px; }
+.mock-chub .chub-controls .chub-filter {
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  padding: 5px 12px;
+}
+.mock-chub .chub-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 14px;
+  row-gap: 16px;
+  margin-top: 8px;
+}
+.mock-chub .ant-card {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.mock-chub .ant-card-head {
+  background: #001529;
+  padding: 8px 12px;
+}
+.mock-chub .ant-row.card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 15px;
+}
+.mock-chub .chub-card-title { overflow-wrap: anywhere; padding-right: 8px; }
+.mock-chub .chub-card-chats { font-size: 13px; white-space: nowrap; opacity: 0.9; }
+.mock-chub .chub-card-inner { display: flex; }
+.mock-chub .chub-cover {
+  position: relative;
+  width: 40%;
+  min-height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 40px;
+  font-weight: 700;
+  color: #f3e5cf;
+  flex-shrink: 0;
+}
+.mock-chub .fake-ribbon {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  font-size: 12px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+.mock-chub .chub-card-side { padding: 10px 12px; min-width: 0; }
+.mock-chub .quote-color { font-size: 14px; margin: 0 0 10px; overflow-wrap: anywhere; }
+.mock-chub .chub-tags { display: flex; flex-wrap: wrap; }
+.mock-chub .ant-tag {
+  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
+  padding: 1px 7px;
+  margin: 0 6px 6px 0;
+  background: rgba(255, 255, 255, 0.06);
+}
+.mock-chub .chub-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.mock-chub .chub-card-foot > * { margin-right: 12px; }
+.mock-chub .chub-pagination { text-align: center; padding: 14px 0 4px; font-size: 14px; }
+.mock-chub footer {
+  padding: 14px 20px 18px;
+  font-size: 13px;
+  text-align: center;
+  position: relative;
+  z-index: 1;
+  opacity: 0.9;
+}
+.mock-chub.is-phone .chub-body { flex-direction: column; padding: 14px 12px; }
+.mock-chub.is-phone .chub-column { width: 100%; padding-right: 0; }
+.mock-chub.is-phone .chub-main { width: 100%; margin-top: 18px; }
+.mock-chub.is-phone .chub-grid { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+.mock-chub.is-phone .chub-search { display: none; }
+
+/* Chub mock at narrow container widths (phone viewport with Desktop
+   preview chosen, wizard column): stack like Chub does instead of
+   squeezing the 25% column into syllable-per-line wraps. */
+.mock-chub { container-type: inline-size; }
+.mock-chub .chub-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.mock-chub .ant-avatar { max-width: 100%; }
+@container (max-width: 700px) {
+  .mock-chub .chub-body { flex-direction: column; padding: 14px 12px; }
+  .mock-chub .chub-column { width: 100%; padding-right: 0; }
+  .mock-chub .chub-main { width: 100%; margin-top: 18px; }
+  .mock-chub .chub-grid { grid-template-columns: repeat(1, minmax(0, 1fr)); }
+  .mock-chub .chub-search { display: none; }
 }

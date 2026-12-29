@@ -17,6 +17,7 @@
 - **Google Fonts** — preview rendering only: the mock loads Janitor's font
   families from Google Fonts so it renders the way visitors will see it.
   Exports never import fonts; they only name families Janitor already has.
+- **Kazra** — [CSS Profile Customization Help for Chub.AI](https://kkazra.github.io/CSS-Profile-Customization-Help-CHUB.AI/) (checked 2025-09-26), the community selector guide Chub mode's selectors were verified against live chub.ai profiles. Inspiration only; no code copied.
 - **Sana Praesidium** — the editor and its presets. The Vintermyr Winter
   preset comes from her Vintermyr project, which spawned these editors.
   Support her work on [Ko-fi](https://ko-fi.com/sanaprae).
@@ -27,6 +28,7 @@
 - Presets are free to use on your profile with credit to Sana Praesidium;
   please don't resell presets or claim them as your own. Commissions made
   with this tool are fine.
-- Not affiliated with JanitorAI.
-- Follow-button relabeling only; this editor never hides, moves, or
-  relabels block, report, options, or navigation.
+- Not affiliated with JanitorAI or Chub.
+- Follow-button relabeling is Janitor-only (on Chub it would rename
+  Block too); this editor never hides, moves, or relabels block,
+  report, options, or navigation on either site.

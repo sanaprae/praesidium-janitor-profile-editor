@@ -1,1 +1,27 @@
-{"dependencies":{"@tanstack/react-query":"^5.100.10","react":"^19.2.5","react-dom":"^19.2.5"},"description":"Praesidium Janitor Profile Editor — design JanitorAI profile page CSS themes with a mock profile preview and Janitor-safe export. Static site; designs save in your browser.","devDependencies":{"@tailwindcss/vite":"^4.1.13","@types/react":"^19.2.14","@types/react-dom":"^19.2.3","tailwindcss":"^4.1.13","typescript":"^5.6.3","vite":"^6.3.5"},"license":"MIT","name":"praesidium-janitor-profile-editor","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview","typecheck":"tsc --noEmit"},"type":"module","version":"1.0.0"}
+{
+  "dependencies": {
+    "@tanstack/react-query": "^5.100.10",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5"
+  },
+  "description": "Praesidium Profile Editor (Janitor + Chub) \u2014 design JanitorAI and Chub.ai profile page CSS themes with mock previews and per-platform export. Static site; designs save in your browser. (Repo name kept from the Janitor-only release.)",
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.13",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "tailwindcss": "^4.1.13",
+    "typescript": "^5.6.3",
+    "vite": "^6.3.5"
+  },
+  "license": "MIT",
+  "name": "praesidium-janitor-profile-editor",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}

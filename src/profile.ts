@@ -268,6 +268,7 @@ export interface PreviewContent {
   username: string;
   bio: string;
   followers: string;
+  following: string;
   memberSince: string;
   avatarUrl: string;
   characterCount: string;
@@ -283,6 +284,7 @@ export const DEFAULT_PREVIEW: PreviewContent = {
   // eating the words.
   bio: "Replace this sample with your real bio text. It is saved in this browser, shown in the preview, and included when you copy bio + style — so updating the theme never has to eat it.\n\nLinks look like this: [a link in your bio](https://example.com).",
   followers: "1,024",
+  following: "128",
   memberSince: "Member since January 2025",
   avatarUrl: "",
   characterCount: "24",
@@ -661,10 +663,14 @@ export function hexToRgba(hex: string, opacityPct: number): string {
 /** A follow-button label: single line, capped, "" means Janitor's wording. */
 export function cleanFollowLabel(label: string): string {
   // "<" / ">" are stripped so a label can never close the <style> block
-  // the export is pasted into About Me as; "*" / "~" are stripped
-  // because Janitor cuts the stylesheet off at those characters ("/" too) and
-  // prints the rest as plain text (verified live 2026-12-27).
-  return label.replace(/[\u0000-\u001f\u007f<>*~/]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40).trim();
+  // the export is pasted into About Me as; "*" / "~" / "/" / "+" are
+  // stripped because Janitor's Markdown cuts the stylesheet off at
+  // those characters and prints the rest as plain text (verified live
+  // 2026-12-27 for "*" / "~" / "/"). Quotes, backslash, braces,
+  // semicolon, and backtick go too: the label is emitted inside
+  // content:"...", and any of those would break out of the string or
+  // the rule and corrupt (or inject into) the exported stylesheet.
+  return label.replace(/[\u0000-\u001f\u007f<>*~/+"\\{};`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40).trim();
 }
 
 /** Labels that impersonate a safety action are deceptive, not thematic. */
@@ -904,6 +910,7 @@ export function sanitizePreview(raw: unknown): PreviewContent {
     username: pick("username"),
     bio: pick("bio"),
     followers: pick("followers"),
+    following: pick("following"),
     memberSince: pick("memberSince"),
     avatarUrl:
       /^https:\/\/[^\s"'<>]+$/.test(avatarUrl) ||
@@ -2949,6 +2956,14 @@ function atmosphereDecls(
   ];
 }
 
+/** Book-cover cycle selector fragment: positions 1-6 of every 6,
+ *  written as 6n-5 … 6n (never 6n+K — "+" is a Janitor Markdown
+ *  hazard — and never 6n-0, which older parsers may not accept). */
+function nthChild6n(offset: number): string {
+  const back = 6 - offset;
+  return back === 0 ? "6n" : `6n-${back}`;
+}
+
 export function buildRules(c: ProfileConfig): CssRule[] {
   // Sanitize first: live text in a hex color field (half-typed) or a
   // cursor URL must never reach generated CSS unvalidated.
@@ -3994,7 +4009,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       // visually.
       leathers.forEach(([cover1, cover2, spineColor, border], i) => {
         const variant = bookBackground(cover1, cover2, spineColor, spine, pageW, pageH);
-        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(6n+${i + 2})`, [
+        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(${nthChild6n(i + 2)})`, [
           ["background-image", imp(variant.image)],
           ["background-color", imp(cover1)],
           ["border-color", imp(border)],
@@ -4015,7 +4030,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
         ["perspective(900px) rotate(0.3deg) translateY(1px)", "0.695"],
       ];
       leans.forEach(([transform, ratio], i) => {
-        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(6n+${i + 1})`, [
+        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(${nthChild6n(i + 1)})`, [
           ["transform", transform],
           ["aspect-ratio", ratio],
         ]);
@@ -4243,7 +4258,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       // The swinging board wears the same varied leather as
       // the wrapper face beneath it, per card position.
       leathers.forEach(([cover1, cover2], i) => {
-        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(6n+${i + 2}) .pp-cc-gradient-1`, [
+        add("Bot cards — book covers", `.pp-cc-wrapper:nth-child(${nthChild6n(i + 2)}) .pp-cc-gradient-1`, [
           ["background-image", imp(boardBg(cover1, cover2))],
           ["background-color", imp(cover1)],
         ]);
@@ -6002,7 +6017,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
     ]);
     // Chip spacing (gap is disabled on Janitor; the owl selector's
     // "*" would cut the stylesheet off, so nth-child does the job).
-    add("Bot cards — book covers", ".pp-cc-tags > :nth-child(n+2)", [["margin-left", "6px"]]);
+    add("Bot cards — book covers", ".pp-cc-tags > :not(:first-child)", [["margin-left", "6px"]]);
     add("Bot cards — book covers", ".pp-cc-tags > :last-child", [["margin-right", "0"]]);
   } else {
     // Same owl spacing for standard and polaroid cards: the
@@ -6019,7 +6034,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
         ? [["max-height", "64px"] as [string, string], ["overflow", "hidden"] as [string, string]]
         : []),
     ]);
-    add("Bot cards", ".pp-cc-tags > :nth-child(n+2)", [["margin-left", "6px"]]);
+    add("Bot cards", ".pp-cc-tags > :not(:first-child)", [["margin-left", "6px"]]);
     add("Bot cards", ".pp-cc-tags > :last-child", [["margin-right", "0"]]);
   }
   const patch = !book && k.tagStyle === "patch";
@@ -6379,7 +6394,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
       // above already sets the identical size/position/repeat lists.
       leathers.forEach(([cover1, cover2, spineColor], i) => {
         const variant = bookBackground(cover1, cover2, spineColor, spineM, pageWM, pageHM);
-        add("Mobile", `.pp-cc-wrapper:nth-child(6n+${i + 2})`, [
+        add("Mobile", `.pp-cc-wrapper:nth-child(${nthChild6n(i + 2)})`, [
           ["background-image", imp(variant.image)],
         ], "mobile");
       });
@@ -6387,7 +6402,7 @@ export function buildRules(c: ProfileConfig): CssRule[] {
     if (k.tiltVariance) {
       const heightsM = ["326px", "316px", "338px", "320px", "332px", "318px"];
       heightsM.forEach((minHeight, i) => {
-        add("Mobile", `.pp-cc-wrapper:nth-child(6n+${i + 1})`, [
+        add("Mobile", `.pp-cc-wrapper:nth-child(${nthChild6n(i + 1)})`, [
           ["min-height", minHeight],
           // Desktop tilt variance sets aspect-ratio per position;
           // phones size by content + floor instead.
@@ -6606,6 +6621,22 @@ function compactValue(v: string): string {
     .join("");
 }
 
+/** One already-written CSS line (keyframes, @media, reduced-motion
+ *  rules) compacted to the same shape as ruleText output: no spaces
+ *  around braces/colons/semicolons/commas outside quoted strings, so
+ *  media and keyframe lines carry no formatting Janitor's Markdown
+ *  could read as structure. */
+function compactLine(line: string): string {
+  return line
+    .split(/("[^"]*"|'[^']*')/g)
+    .map((part) =>
+      part.startsWith('"') || part.startsWith("'")
+        ? part
+        : part.replace(/\s*([{}:;,])\s*/g, "$1").replace(/\s+/g, " "),
+    )
+    .join("");
+}
+
 function ruleText(rule: CssRule): string {
   const decls = rule.decls.map(([p, v]) => `${p}:${compactValue(v)}`).join(";");
   return `${rule.selector}{${decls};}`;
@@ -6629,7 +6660,9 @@ function janitorSafeCustomCss(css: string): string[] {
 
 /** The stylesheet, in the only shape Janitor's About Me renderer
  *  survives: one rule per line, no comments, no blank lines, no
- *  indented lines, and no "*" or "~" characters anywhere. Janitor
+ *  indented lines, and no "*", "~", "/", or "+" characters anywhere
+ *  (the custom-cursor URL's "/" at the very end is the one exception).
+ *  Janitor
  *  reads About Me as Markdown and cuts the stylesheet off at the
  *  first comment / blank line / indent / "*" / "~", printing the
  *  rest as plain text in the bio (verified live 2026-12-27: a
@@ -6647,11 +6680,11 @@ export function exportCss(c: ProfileConfig): string {
     lines.push(ruleText(rule));
   }
   for (const line of animationCss(c).split("\n")) {
-    if (line.trim()) lines.push(compactValue(line.trim()));
+    if (line.trim()) lines.push(compactLine(line.trim()));
   }
   const mobile = rules.filter((r) => r.media === "mobile");
   if (mobile.length) {
-    lines.push("@media (max-width: 575.98px){");
+    lines.push("@media (max-width:575.98px){");
     for (const rule of mobile) lines.push(ruleText(rule));
     lines.push("}");
   }
@@ -6668,7 +6701,7 @@ export function exportCss(c: ProfileConfig): string {
 
 /** Keyframes + reduced-motion guard for the animated options.
  *  @keyframes is not on Janitor's known disabled list, and the
- *  REC blink is verified live on Janitor (2026-12-27:
+ *  REC blink is verified live on Janitor (2026-12-27, Sana:
  *  blinking REC works — keyframes are not stripped). The base
  *  rules still sit solid/still without them, so a future strip
  *  would only lose the motion. */
@@ -6796,15 +6829,47 @@ function animationCss(c: ProfileConfig): string {
   return parts.join("\n");
 }
 
+/** Atmosphere-only keyframes + reduced-motion guard, for the Chub
+ *  generator (client/src/chub.ts), which reuses the same particle
+ *  layers on body::before/body::after but none of the Janitor
+ *  selectors animationCss stills. Empty when no effect is on. */
+export function atmosphereAnimationCss(c: ProfileConfig): string {
+  c = ensureSanitized(c);
+  if (c.atmosphere.effect === "none") return "";
+  const parts: string[] = [];
+  const fg = atmosphereLayer(c, false);
+  parts.push(`@keyframes profile-atmosphere-fg { 0% { background-position: ${fg.from}; } 100% { background-position: ${fg.to}; } }`);
+  if (c.atmosphere.depth) {
+    const bg = atmosphereLayer(c, true);
+    parts.push(`@keyframes profile-atmosphere-bg { 0% { background-position: ${bg.from}; } 100% { background-position: ${bg.to}; } }`);
+  }
+  if (c.atmosphere.twinkle) {
+    const peak = c.atmosphere.opacity / 100;
+    const trough = Math.round(peak * 0.35 * 1000) / 1000;
+    parts.push(`@keyframes profile-atmosphere-twinkle { 0% { opacity: ${trough}; } 100% { opacity: ${peak}; } }`);
+  }
+  parts.push("@media (prefers-reduced-motion: reduce) {");
+  parts.push("body:before { animation: none; }");
+  if (c.atmosphere.depth) parts.push("body:after { animation: none; }");
+  parts.push("}");
+  return parts.join("\n");
+}
+
 /** The ready-to-paste export: the stylesheet wrapped in a <style> block.
  *  Janitor profile CSS lives inside About Me (verified live 2026-12-27;
- *  there is no separate CSS field), pasted after the bio paragraphs via
+ *  there is no separate CSS field), pasted after the bio text via
  *  Profile Settings → About me — the Edit-profile </> source dialog
- *  strips <style> blocks on save. The block must go in exactly as
- *  copied: no blank line added before, inside, or after it, and no
- *  reformatting, or Janitor's Markdown cuts it and prints the rest. */
+ *  strips <style> blocks on save. The tags hug the CSS — first rule on
+ *  the <style> line, </style> on the last rule's line, no newline or
+ *  blank line around either tag and none at the end: the earlier
+ *  shape (bio wrapped in <p> paragraphs, then <style> and </style>
+ *  each on their own line) dropped the style entirely on Janitor
+ *  (observed live 2026-12-29), while plain bio text above a style
+ *  block is the format that survived. The block must go in exactly
+ *  as copied, no reformatting, or Janitor's Markdown cuts it and
+ *  prints the rest. */
 export function exportStyleBlock(c: ProfileConfig): string {
-  return `<style>\n${exportCss(c)}</style>\n`;
+  return `<style>${exportCss(c).replace(/\n$/, "")}</style>`;
 }
 
 /** Escape plain bio text for the bio + style export. HTML metacharacters
@@ -6823,7 +6888,10 @@ function escapeBioText(text: string): string {
     .replace(/`/g, "&#96;")
     .replace(/_/g, "&#95;")
     .replace(/\[/g, "&#91;")
-    .replace(/\]/g, "&#93;");
+    .replace(/\]/g, "&#93;")
+    .replace(/\+/g, "&#43;")
+    .replace(/#/g, "&#35;")
+    .replace(/\\/g, "&#92;");
 }
 
 /** The bio as HTML paragraphs, one per line: a blank line in the field
@@ -6843,7 +6911,7 @@ export interface BioSegment {
 /** Split one bio line into plain-text and safe-link segments, shared
  *  by the export and the mock preview so both render the same links. */
 export function parseBioLine(line: string): BioSegment[] {
-  const linkRe = /\[([^\[\]]{1,120})\]\((https:\/\/[^\s"'<>*~()]{1,500})\)/g;
+  const linkRe = /\[([^\[\]]{1,120})\]\((https:\/\/[^\s"'<>*~+()]{1,500})\)/g;
   const segments: BioSegment[] = [];
   let last = 0;
   for (const m of line.matchAll(linkRe)) {
@@ -6865,6 +6933,174 @@ function bioLineToHtml(line: string): string {
     .join("");
 }
 
+// ---------------------------------------------------- HTML in the bio
+// The bio field is plain text (blank line = paragraph, [label](url)
+// = link). A bio copied from Janitor's About Me or a Chub profile
+// page arrives as HTML instead — <p>…<br>…<a href="…">…</a></p> —
+// and exporting it as plain text escapes every tag, so the profile
+// prints "&lt;p&gt;Bio words…&lt;br&gt;…" as visible text and encodes
+// underscores in link URLs (observed live on Chub 2026-12-29). That
+// is a copy-over mismatch, not a styling failure: detect it, say so
+// plainly, and offer a one-tap conversion to the plain-text form.
+// Conversion is never automatic — tags typed on purpose (a bio about
+// HTML) stay literal until the person chooses to convert.
+
+const BIO_HTML_STRUCTURAL = new Set([
+  "p", "br", "a", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+  "ul", "ol", "li", "blockquote", "img", "hr", "table", "style", "script",
+  "section", "article",
+]);
+const BIO_HTML_INLINE = new Set([
+  "span", "strong", "b", "em", "i", "u", "s", "small", "code",
+  "sub", "sup", "font", "mark",
+]);
+
+export interface BioHtmlFinding {
+  /** Tag names found, first-seen order, e.g. ["p", "br", "a"]. */
+  tags: string[];
+  /** The tags arrived entity-escaped (&lt;p&gt;), as copied from a
+   *  rendered page's text rather than its source. */
+  escaped: boolean;
+  /** A whole pasted export: a <style> block rides along with the
+   *  words. Conversion drops it — the editor generates its own. */
+  hasStyleBlock: boolean;
+}
+
+/** HTML tags in the plain-text bio field, or null when the bio is
+ *  plain text as expected. One structural tag (<p>, <br>, <a>…)
+ *  is enough to call it HTML; inline-only tags (<b>, <i>…) need
+ *  two, so a stray "<b>" in ordinary words doesn't nag. */
+export function detectBioHtml(bio: string): BioHtmlFinding | null {
+  const tags: string[] = [];
+  let occurrences = 0;
+  let structural = false;
+  for (const m of bio.matchAll(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi)) {
+    const tag = (m[1] ?? "").toLowerCase();
+    if (!BIO_HTML_STRUCTURAL.has(tag) && !BIO_HTML_INLINE.has(tag)) continue;
+    occurrences += 1;
+    if (BIO_HTML_STRUCTURAL.has(tag)) structural = true;
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  let escaped = false;
+  if (!structural && occurrences < 2) {
+    // No real tags: maybe the escaped form copied off a rendered
+    // profile, where the tags themselves show as &lt;p&gt; text.
+    const escTags: string[] = [];
+    for (const m of bio.matchAll(
+      /&lt;\/?(p|br|a|div|h[1-6]|ul|ol|li|blockquote|style|script|img|hr|table|section|article)\b/gi,
+    )) {
+      const tag = (m[1] ?? "").toLowerCase();
+      if (!escTags.includes(tag)) escTags.push(tag);
+    }
+    if (!escTags.length) return null;
+    escaped = true;
+    tags.length = 0;
+    tags.push(...escTags);
+  }
+  return { tags, escaped, hasStyleBlock: tags.includes("style") };
+}
+
+const BIO_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  copy: "©", reg: "®", trade: "™", hellip: "…", mdash: "—",
+  ndash: "–", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  hearts: "♥", star: "★", middot: "·", bull: "•",
+};
+
+function decodeBioEntities(text: string): string {
+  return text.replace(
+    /&(#x?[0-9a-f]+|[a-z][a-z0-9]+);/gi,
+    (whole, body: string) => {
+      if (body.startsWith("#")) {
+        const code = body[1] === "x" || body[1] === "X"
+          ? parseInt(body.slice(2), 16)
+          : parseInt(body.slice(1), 10);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : whole;
+      }
+      return BIO_ENTITIES[body.toLowerCase()] ?? whole;
+    },
+  );
+}
+
+function stripBioTags(html: string): string {
+  return decodeBioEntities(html.replace(/<[^>]*>/g, ""));
+}
+
+/** Convert an HTML bio (copied from Janitor/Chub) to this editor's
+ *  plain-text bio form: <p>/<div>/headings become paragraphs, <br>
+ *  stays a line break, list items become "•" lines, and links become
+ *  [label](https://…) so the export rebuilds a real anchor with the
+ *  URL — underscores included — intact. A pasted <style>/<script>
+ *  block is dropped whole; other formatting tags keep their words.
+ *  Entities decode (&amp; → &, &#95; → _). The result is what the
+ *  bio field, preview, and both exports already understand. */
+export function convertBioHtmlToPlainText(bio: string): string {
+  let text = bio.replace(/\r\n?/g, "\n");
+  // Escaped copy (&lt;p&gt;…): unescape the angle brackets first so
+  // the tags below are real tags again. Attribute quotes arrive
+  // escaped too (&lt;a href=&quot;https://…&quot;&gt;) — decode
+  // those as well, or the href captures literal quotes and the URL
+  // fails the https test below and gets dropped.
+  if (/&lt;\/?(p|br|a|div|h[1-6]|ul|ol|li|blockquote|style|script|img|hr|table|section|article)\b/i.test(text)) {
+    text = text
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;|&#0*34;/gi, '"')
+      .replace(/&apos;|&#0*39;/gi, "'");
+  }
+  text = text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "");
+  // Links first, while the href is still attached to its label.
+  text = text.replace(
+    /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi,
+    (_whole, dq: string | undefined, sq: string | undefined, bare: string | undefined, inner: string) => {
+      // Strip any surrounding quotes left by a doubly-escaped href.
+      const href = decodeBioEntities((dq ?? sq ?? bare ?? "").trim())
+        .replace(/^["']+/, "")
+        .replace(/["']+$/, "");
+      const label = stripBioTags(inner).replace(/\s+/g, " ").trim();
+      // Same safety shape parseBioLine accepts, so the converted
+      // link round-trips through the export as a real anchor.
+      if (/^https:\/\/[^\s"'<>*~+()]+$/.test(href) && label && !/[\[\]]/.test(label)) {
+        return `[${label}](${href})`;
+      }
+      if (/^https?:\/\//.test(href) && label && label !== href) {
+        return `${label} (${href})`;
+      }
+      // Empty label: keep an http(s) URL as plain text; anything
+      // else (javascript:, mailto:, …) drops rather than printing
+      // the raw href into the bio.
+      return label || (/^https?:\/\//.test(href) ? href : "");
+    },
+  );
+  text = text.replace(/<img\b[^>]*>/gi, (tag) => {
+    const alt = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    return alt ? stripBioTags(alt[1] ?? alt[2] ?? "").trim() : "";
+  });
+  text = text
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<hr\s*\/?>/gi, "\n\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<\/(?:p|div|section|article|blockquote|h[1-6]|ul|ol|table|tr)\s*>/gi, "\n\n")
+    .replace(/<(?:p|div|section|article|blockquote|h[1-6])\b[^>]*>/gi, "\n\n");
+  text = stripBioTags(text);
+  // Normalize to the bio field's shape: no indented lines (Janitor
+  // reads those as Markdown code), no runaway blank lines, single
+  // spaces inside a line. Line breaks the person typed stay breaks.
+  const lines = text
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter((line) => line !== "•");
+  return lines
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function bioToHtmlParagraphs(bio: string): string {
   const paragraphs = bio
     .split(/\n\s*\n/)
@@ -6880,17 +7116,49 @@ export function bioToHtmlParagraphs(bio: string): string {
   return paragraphs.map((p) => `<p>${p}</p>`).join("\n");
 }
 
-/** The whole About Me in one paste: bio paragraphs, then the compact
- *  <style> block on the very next line (no blank line between — blank
- *  lines cut Janitor's stylesheet). Replacing the entire About Me with
- *  this is safe for the bio; replacing it with the style block alone
- *  is what eats the bio, so the two copy options are labeled by which
- *  replacement each one is for. An empty bio yields the style block
- *  alone. */
+/** The bio as plain About Me text on one line: a blank line in the
+ *  field starts a new paragraph (<br><br>), a single line break stays
+ *  a break (<br>), hazards escaped as entities. Deliberately NOT
+ *  wrapped in <p> paragraphs: Janitor dropped the style block that
+ *  followed </p> + newline + <style> on its own line (observed live
+ *  2026-12-29), while plain bio text above a style block is the
+ *  format that survived earlier pastes. (Chub keeps the <p> form
+ *  inside its .praesidium-bio div via bioToHtmlParagraphs.) */
+export function bioToPlainHtml(bio: string): string {
+  const html = bio
+    .split(/\n\s*\n/)
+    .map((p) =>
+      p
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map(bioLineToHtml)
+        .join("<br>"),
+    )
+    .filter(Boolean)
+    .join("<br><br>");
+  // The bio starts the About Me field, so a first line opening with
+  // "- " or "1. " / "1) " would read as a Markdown list (and "---"
+  // as a rule). Entity-escape just that leading marker — it renders
+  // exactly as typed, but no list can form before the style block.
+  if (html.startsWith("-")) return `&#45;${html.slice(1)}`;
+  return html.replace(/^(\d{1,9})([.)])(?=\s)/, (_m, digits: string, punct: string) =>
+    `${digits}${punct === "." ? "&#46;" : "&#41;"}`,
+  );
+}
+
+/** The whole About Me in one paste: plain bio text immediately
+ *  followed by the compact <style> block on the same line — no
+ *  blank line or newline between bio and <style>, tags hugging the
+ *  CSS, no trailing newline. Replacing the entire About Me with
+ *  this is safe for the bio; replacing it with the style block
+ *  alone is what eats the bio, so the two copy options are labeled
+ *  by which replacement each one is for. An empty bio yields the
+ *  style block alone. */
 export function exportBioAndStyleBlock(c: ProfileConfig, bio: string): string {
-  const paragraphs = bioToHtmlParagraphs(bio);
+  const text = bioToPlainHtml(bio);
   const style = exportStyleBlock(c);
-  return paragraphs ? `${paragraphs}\n${style}` : style;
+  return text ? `${text}${style}` : style;
 }
 
 export interface PasteCheck {
@@ -6909,14 +7177,18 @@ export interface PasteCheck {
 export function validateStyleBlock(block: string): PasteCheck {
   const issues: ValidationIssue[] = [];
   const error = (message: string) => issues.push({ level: "error", message });
-  const lines = block.replace(/\n$/, "").split("\n");
+  const lines = block.split("\n");
   const opens = [...block.matchAll(/<style\b/gi)].length;
   const closes = [...block.matchAll(/<\/style\s*>/gi)].length;
-  if (opens !== 1 || lines[0]?.trim() !== "<style>") {
-    error("Paste check: the block must start with exactly one <style> tag on its own first line.");
+  // Tags hug the CSS: first rule on the <style> line, </style> on the
+  // last rule's line, no newline around either tag or at the end.
+  // The own-line shape dropped the style on Janitor (2026-12-29).
+  if (opens !== 1 || !lines[0]?.startsWith("<style>") || lines[0] === "<style>") {
+    error("Paste check: the block must start with exactly one <style> tag hugging the first rule on the same line (no newline after <style>).");
   }
-  if (closes !== 1 || lines[lines.length - 1]?.trim() !== "</style>") {
-    error("Paste check: the block must end with exactly one </style> tag on its own last line.");
+  const lastLine = lines[lines.length - 1] ?? "";
+  if (closes !== 1 || !lastLine.endsWith("</style>") || lastLine === "</style>") {
+    error("Paste check: the block must end with exactly one </style> tag hugging the last rule on the same line (no newline before </style> or after it).");
   }
   const firstLineOf = (test: (line: string) => boolean) => {
     const idx = lines.findIndex(test);
@@ -6930,7 +7202,7 @@ export function validateStyleBlock(block: string): PasteCheck {
   if (indented !== null) {
     error(`Paste check: line ${indented} starts with a space or tab — Janitor reads indented lines as Markdown code and prints them.`);
   }
-  const inner = lines.slice(1, -1).join("\n");
+  const inner = block.replace(/^<style>/, "").replace(/<\/style>$/, "");
   if (inner.includes("/*")) {
     error("Paste check: the CSS contains a /* comment — Janitor cuts the stylesheet off at comments.");
   } else if (inner.includes("*")) {
@@ -6939,17 +7211,21 @@ export function validateStyleBlock(block: string): PasteCheck {
   if (inner.includes("~")) {
     error('Paste check: the CSS contains a "~" character — Janitor cuts the stylesheet off there (no sibling selector).');
   }
-  // "/" cuts the stylesheet too. The one tolerated source is a custom
-  // cursor url("https://..."), emitted at the very end so a cut there
-  // loses only the cursor rules — that warns instead of blocking.
+  // "/" and "+" cut the stylesheet too. The one tolerated source
+  // is a custom cursor url("https://..."), emitted at the very end
+  // so a cut there loses only the cursor rules — that warns instead
+  // of blocking (a "+" anywhere else is a hard error).
   const withoutCursorUrls = inner.replace(/url\("https:\/\/[^"]*"\)/g, "");
+  if (withoutCursorUrls.includes("+")) {
+    error('Paste check: the CSS contains a "+" character — a Markdown list marker Janitor may cut the stylesheet at (use :not(:first-child) instead of nth-child(n+2), and 6n-4 style offsets instead of 6n+2).');
+  }
   if (withoutCursorUrls.includes("/")) {
     error('Paste check: the CSS contains a "/" character — Janitor cuts the stylesheet off there (no aspect-ratio fractions, elliptical border-radius, or background shorthand with "/").');
   } else if (inner.includes("/")) {
     issues.push({
       level: "warning",
       message:
-        'Paste check: the custom cursor URL contains "/" — Janitor may cut the stylesheet at the cursor rules. They sit at the very end, so the rest of the theme still applies; visitors would get the keyword fallback cursor.',
+        `Paste check: the custom cursor URL contains "/"${inner.includes("+") ? ' and "+"' : ""} — Janitor may cut the stylesheet at the cursor rules. They sit at the very end, so the rest of the theme still applies; visitors would get the keyword fallback cursor.`,
     });
   }
   if (inner.includes("<")) {
@@ -6973,31 +7249,39 @@ export interface BioStyleCheck {
   length: number;
 }
 
-/** Paste simulation for the whole-About-Me export (bio paragraphs +
- *  style block): the bio lines must be <p> paragraphs with no blank or
- *  indented lines, the style block after them must pass the same check
- *  as the style-only export, and bio + style together must stay under
- *  About Me's ~70,000-character truncation. */
+/** Paste simulation for the whole-About-Me export (plain bio text +
+ *  style block): the bio is plain text (no <p> wrapper — Janitor
+ *  dropped the style after </p> paragraphs, 2026-12-29) immediately
+ *  followed by <style> on the same line, no blank line or newline
+ *  around either tag, tags hugging the CSS; the style part must pass
+ *  the same check as the style-only export, and bio + style together
+ *  must stay under About Me's ~70,000-character truncation. */
 export function validateBioAndStyleBlock(block: string): BioStyleCheck {
   const issues: ValidationIssue[] = [];
   const error = (message: string) => issues.push({ level: "error", message });
-  const lines = block.replace(/\n$/, "").split("\n");
-  const styleStart = lines.findIndex((l) => l.trim() === "<style>");
-  if (styleStart === -1) {
-    error("Bio + style check: no <style> block found after the bio paragraphs.");
+  const styleIdx = block.indexOf("<style>");
+  if (styleIdx === -1) {
+    error("Bio + style check: no <style> block found after the bio text.");
     return { issues, paragraphCount: 0, length: block.length };
   }
-  const bioLines = lines.slice(0, styleStart);
-  bioLines.forEach((line, i) => {
-    if (line.trim() === "") {
-      error(`Bio + style check: blank line at line ${i + 1} — Janitor cuts the stylesheet at blank lines, so the style below would print as text.`);
-    } else if (/^[ \t]/.test(line)) {
-      error(`Bio + style check: line ${i + 1} starts with a space or tab — Janitor reads indented lines as Markdown code and prints them.`);
-    } else if (!/^<p>.*<\/p>$/.test(line)) {
-      error(`Bio + style check: line ${i + 1} is not a <p>…</p> bio paragraph.`);
-    }
-  });
-  const styleCheck = validateStyleBlock(lines.slice(styleStart).join("\n") + "\n");
+  const bioText = block.slice(0, styleIdx);
+  if (bioText.includes("\n")) {
+    error("Bio + style check: newline between the bio and <style> — Janitor dropped the style in that shape; bio and <style> must sit on the same line with nothing between them.");
+  }
+  if (/^[ \t]/.test(bioText)) {
+    error("Bio + style check: the bio starts with a space or tab — Janitor reads indented lines as Markdown code and prints them.");
+  }
+  if (/<\/?p[\s>]/.test(bioText)) {
+    error("Bio + style check: the bio is wrapped in <p> tags — Janitor dropped the style block after </p> paragraphs; the bio must be plain text.");
+  }
+  if (/&lt;\/?(p|br|a|div|h[1-6]|ul|ol|li|blockquote|style|script|img|hr|table|section|article)\b/i.test(bioText)) {
+    issues.push({
+      level: "warning",
+      message:
+        "Bio + style check: the bio contains escaped HTML tags (&lt;p&gt;…) — the bio field here is plain text, so those tags will print as visible text in About Me. Convert the HTML bio to plain text under Your bio text before copying (style only is unaffected).",
+    });
+  }
+  const styleCheck = validateStyleBlock(block.slice(styleIdx));
   // The style-only length warning counts the block alone; here the bio
   // counts toward the same ceiling, so report the combined length once
   // instead of relaying that warning.
@@ -7011,7 +7295,10 @@ export function validateBioAndStyleBlock(block: string): BioStyleCheck {
       message: `Bio + style check: bio + style together are ${block.length.toLocaleString()} characters. About Me truncates around 70,000, so the end of the theme may be cut off — shorten the bio, trim custom CSS, or simplify the design.`,
     });
   }
-  return { issues, paragraphCount: bioLines.length, length: block.length };
+  const paragraphCount = bioText
+    ? bioText.split("<br><br>").filter(Boolean).length
+    : 0;
+  return { issues, paragraphCount, length: block.length };
 }
 
 /** Scope a selector list under the mock preview root. `body` becomes the
@@ -7260,6 +7547,13 @@ export function validateCustomCss(
         'Custom CSS contains a "~" — Janitor cuts the stylesheet off there and prints the rest as plain text. The sibling selector can\'t be used in About Me CSS.',
     });
   }
+  if (uncommented.includes("+")) {
+    issues.push({
+      level: "error",
+      message:
+        'Custom CSS contains a "+" — a Markdown list marker Janitor may cut the stylesheet off at, printing the rest as plain text. Use :not(:first-child) instead of nth-child(n+2); the adjacent-sibling selector and calc() addition can\'t be used in About Me CSS.',
+    });
+  }
   const { rules, errors } = parseCss(css);
   for (const e of errors) issues.push({ level: "error", message: e });
 
@@ -7335,7 +7629,7 @@ function checkDecl(sel: string, prop: string, value: string, issues: ValidationI
   }
   if (DISABLED_PROPS.has(prop)) {
     const gapHint = prop.includes("gap")
-      ? " Space rows/stacks with margins instead: \".your-row > :nth-child(n+2) { margin-left: 12px; }\" (margin-top for stacks; the owl selector's \"*\" cuts Janitor's stylesheet off)."
+      ? " Space rows/stacks with margins instead: \".your-row > :not(:first-child) { margin-left: 12px; }\" (margin-top for stacks; the owl selector's \"*\" cuts Janitor's stylesheet off)."
       : "";
     issues.push({
       level: "error",

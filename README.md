@@ -1,6 +1,6 @@
-# Praesidium Janitor Profile Editor
+# Praesidium Profile Editor (Janitor + Chub)
 
-Design a JanitorAI profile page theme — page background, profile box,
+Design a JanitorAI or Chub.ai profile page theme — page background, profile box,
 avatar, username, bio panel, follow button, tabs, and bot cards — with a
 live mock preview (desktop and phone widths), 43 presets, and an export
 shaped to survive Janitor's About Me renderer.
@@ -10,7 +10,9 @@ your in-progress draft, and your preferences live in your browser's
 local storage. **Saved → Download backup (JSON)** exports all of it to a
 file you can restore in any other browser running this editor.
 
-Not affiliated with JanitorAI.
+Not affiliated with JanitorAI or Chub. (The repository name,
+`praesidium-janitor-profile-editor`, is kept from the Janitor-only
+release so existing links keep working.)
 
 ## Using it
 
@@ -24,19 +26,32 @@ Not affiliated with JanitorAI.
    - **Copy bio + style** replaces the *whole* About Me (bio included).
    - **Copy style only** pastes over *only* the old `<style>…</style>`
      block. Replacing the whole About Me with style only eats your bio.
+   Those two are the paste-ready copies (the buttons repeat at the top
+   of Export, in Downloads & other formats, and above the export text
+   box, so they're reachable on a phone). **Raw CSS** is advanced only:
+   it has no `<style>` wrapper, and pasting it into About Me prints it
+   as plain text.
+   The bio field is plain text (blank line = new paragraph,
+   `[label](https://…)` = link). If you paste a bio copied from a
+   profile page and it contains HTML tags, Export warns and offers
+   **Convert HTML bio to plain text** — unconverted, the tags print as
+   visible text.
 3. Paste into **Profile Settings → About me**. Don't use the Edit-profile
    `</>` source dialog — it strips `<style>` blocks on save. Paste
-   exactly as copied: no blank line before, inside, or after the block,
-   and don't reformat it.
+   exactly as copied: no blank line or newline before, inside, or after
+   the block (the tags hug the CSS, and the bio sits immediately before
+   `<style>` on the same line), and don't reformat it.
 
 ### Why the export looks like that
 
 Janitor has no separate profile CSS field — profile CSS lives inside
 About Me as a `<style>` block after your bio, and About Me is read as
 Markdown. The renderer cuts the stylesheet at comments, blank lines,
-indented lines, and `*`, `/`, and `~` characters, then prints the rest
-as plain bio text. So the export is one compact rule per line: no
-comments, no blank or indented lines, no `*`/`/`/`~`, standalone
+indented lines, and `*`, `/`, `~`, and `+` characters, then prints the
+rest as plain bio text. So the export is one compact rule per line: no
+comments, no blank or indented lines, no `*`/`/`/`~`/`+`, plain bio
+text (no `<p>` wrapper — Janitor dropped the style after paragraph
+tags), standalone
 single-selector rules, and it stays under About Me's ~70,000-character
 cap. The Export tab runs a paste check that simulates this before you
 copy, and blocks export on anything Janitor would strip or that breaks
@@ -116,6 +131,39 @@ a full store can be either editor's doing; the editor says so when a
 save hits the limit instead of failing silently. A single
 design can also move as a bundle: **Export → Copy/Download design bundle
 (JSON)**, restored via **Export → Import a design bundle**.
+
+
+## Chub mode
+
+Use the **Janitor / Chub** toggle in the header. Draft, bio, custom CSS,
+and saved designs are kept separately per platform; presets, the preset
+wizard, My presets, and atmosphere (snow, sparkles, embers, petals,
+rain, fireflies, dust) are shared.
+
+Chub has two different CSS surfaces — don't mix them up:
+
+- **Visitor-visible profile:** **Copy bio + style** / **Copy style
+  only** in Export, pasted into your profile bio on **chub.ai** (the
+  deprecated characterhub.org prints the style block as text). The CSS
+  inside `<style>` is one line, as Chub's bio field expects. Follow and
+  Block this user share one button class, so both are restyled together
+  and neither is ever hidden or relabeled; follow labels are
+  Janitor-only. Object card designs simplify to their colors on Chub
+  cards.
+- **Your own view only:** **Download User Theme .css** in Export, for
+  Chub profile → Edit Theme → Custom CSS Enabled → Upload Custom CSS,
+  plus suggested panel color values. Profile visitors never see this.
+
+First live paste (2026-12-29): the style block landed in the bio; a bio
+copied over from Janitor as HTML printed as escaped plain text, which
+is why Export now detects HTML in the bio field and offers conversion.
+Still unverified: Chub's bio length limit (not publicly documented).
+After pasting, reload
+your profile signed-out and confirm the theme applies with Follow/Block
+visible. Selector reference: Kazra's community guide,
+https://kkazra.github.io/CSS-Profile-Customization-Help-CHUB.AI/
+(inspiration only, no code copied), verified against live profiles
+2026-12-28.
 
 ## Credits & terms
 

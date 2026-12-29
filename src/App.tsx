@@ -2,8 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, exportBackupJson, importBackupJson, keepaliveApi } from "./storage";
 
-// Support link shown in the credits footer.
 const KOFI_URL = "https://ko-fi.com/sanaprae";
+
+// Browser-cache keys for the draft/interface fallback. Fully prefixed
+// with this editor's name: the static build of this editor shares one
+// origin (and one localStorage quota) with the bio editor on GitHub
+// Pages, and the Space may share its origin with other Spaces, so no
+// key here may be generic enough to collide with another app's. The
+// pre-prefix keys ("profile-css-draft:<viewer>" etc.) are read once
+// as a migration fallback, then removed.
+const cacheDraftKey = (cacheKey: string) =>
+  `praesidium-janitor-profile-editor:cache:draft:v1:${cacheKey}`;
+const cacheUiKey = (cacheKey: string) =>
+  `praesidium-janitor-profile-editor:cache:ui:v1:${cacheKey}`;
 import {
   ATMOSPHERE_LABELS,
   BIO_MAX_LENGTH,
@@ -15,6 +26,8 @@ import {
   cleanFollowLabel,
   configWithPresetAtmosphere,
   contrastChecks,
+  convertBioHtmlToPlainText,
+  detectBioHtml,
   exportBioAndStyleBlock,
   exportCss,
   exportStyleBlock,
@@ -33,12 +46,29 @@ import {
   type PreviewContent,
   type ProfileConfig,
 } from "./profile";
+import {
+  chubFollowLabelNote,
+  chubPreviewCss,
+  chubThemeCss,
+  chubThemePanelValues,
+  exportChubBioAndStyle,
+  exportChubStyleBlock,
+  validateChubBioAndStyle,
+  validateChubCustomCss,
+  validateChubStyleBlock,
+  type Platform,
+} from "./chub";
 
 // ------------------------------------------------------------------ types
 
 type View = "design" | "preview" | "export" | "saved";
 
 interface UiState {
+  // Which site the editor is designing for. Draft, bio, and saved
+  // designs are kept separately per platform; presets, the wizard,
+  // and My presets are shared (the same theme renders to either
+  // site's selectors at export).
+  platform: Platform;
   view: View;
   openSections: string[];
   previewWidth: "desktop" | "phone";
@@ -63,6 +93,7 @@ interface UiState {
 }
 
 const DEFAULT_UI: UiState = {
+  platform: "janitor",
   view: "design",
   // Progressive disclosure: only the starting point and the most-tweaked
   // section start open; everything else is one tap (or the jump menu).
@@ -95,6 +126,7 @@ function sanitizeUi(raw: unknown): UiState {
   if (typeof raw !== "object" || raw === null) return { ...DEFAULT_UI };
   const r = raw as Record<string, unknown>;
   return {
+    platform: r.platform === "chub" ? "chub" : "janitor",
     view: (["design", "preview", "export", "saved"] as const).includes(r.view as View)
       ? (r.view as View)
       : "design",
@@ -118,7 +150,8 @@ function sanitizeUi(raw: unknown): UiState {
         ? Object.fromEntries(
             Object.entries(r.presetAtmosphere as Record<string, unknown>).filter(
               (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
-            ).slice(0, 120),
+            )
+              .slice(0, 120),
           )
         : {},
   };
@@ -720,6 +753,191 @@ function MockProfile({
   );
 }
 
+// Mock Chub profile: left column (avatar, @name, counts, Follow, bio
+// panel, Block this user), tabs + filter row + card grid right — the
+// live chub.ai skeleton probed 2026-12-28. Styled by the exact Chub
+// CSS Export produces, scoped to the mock. Follow/Block share one
+// class on Chub, so both wear the button theme; neither can be
+// hidden or relabeled here or in the export.
+function MockChub({
+  config,
+  preview,
+  phone,
+  scopeClass = "mock-chub-main",
+}: {
+  config: ProfileConfig;
+  preview: PreviewContent;
+  phone: boolean;
+  scopeClass?: string;
+}) {
+  const css = useMemo(
+    () => chubPreviewCss(config, `.${scopeClass}`, phone),
+    [config, phone, scopeClass],
+  );
+  const initial = (preview.username.trim()[0] ?? "?").toUpperCase();
+  const bioParas = preview.bio.split(/\n\s*\n/).filter((p) => p.trim());
+  const tabs = ["Characters", "Lorebooks", "Presets", "Stages", "Followers", "Following", "Logs", "Comments"];
+  return (
+    <div
+      className={`mock-chub ${scopeClass}${phone ? " is-phone" : ""}`}
+      style={phone ? { width: 360, maxWidth: "100%", margin: "0 auto" } : undefined}
+      aria-label="Mock Chub profile preview"
+    >
+      <style>{css}</style>
+      <header className="chub-nav">
+        <span className="chub-logo">Chub</span>
+        <span className="chub-search">Search for…</span>
+        <span className="chub-nav-link">Login</span>
+        <span className="chub-nav-link">Register</span>
+      </header>
+      <div className="chub-body">
+        <div className="chub-column">
+          <div className="ant-avatar ant-avatar-square ant-avatar-image" style={{ background: "linear-gradient(150deg,#8a6428,#4a3220)", color: "#f3e5cf" }}>
+            {preview.avatarUrl.trim() ? <img src={preview.avatarUrl.trim()} alt="" /> : initial}
+          </div>
+          <h5 className="ant-typography">@{preview.username || "YourUsername"}</h5>
+          <div className="chub-counts">
+            <span className="mr-4">{preview.followers || "0"} Followers, {preview.following || "0"} Following</span>
+            <button type="button" className="ant-btn-variant-outlined" aria-label="Follow (mock)">
+              Follow
+            </button>
+          </div>
+          <div className="praesidium-bio">
+            {bioParas.length ? (
+              bioParas.map((para, i) => (
+                <p key={i}>
+                  {para.split("\n").map((line) => line.trim()).filter(Boolean).map((line, j) => (
+                    <span key={j}>
+                      {j > 0 && <br />}
+                      {parseBioLine(line).map((seg, k) =>
+                        seg.href ? (
+                          <a key={k} href={seg.href} target="_blank" rel="noreferrer">{seg.text}</a>
+                        ) : (
+                          <span key={k}>{seg.text}</span>
+                        ),
+                      )}
+                    </span>
+                  ))}
+                </p>
+              ))
+            ) : (
+              <p>Your Chub bio goes here.</p>
+            )}
+          </div>
+          <div className="chub-block-row">
+            <button
+              type="button"
+              className="ant-btn-variant-outlined"
+              aria-label="Block this user (mock — always visible)"
+              title="Block shares the Follow button's class on Chub; both are restyled, never hidden or relabeled."
+            >
+              Block this user
+            </button>
+          </div>
+        </div>
+        <div className="chub-main">
+          <div className="chub-tabs" role="tablist" aria-label="Profile tabs (mock)">
+            {tabs.map((t, i) => (
+              <button key={t} type="button" role="tab" aria-selected={i === 0} className="chub-tab">
+                {t}
+              </button>
+            ))}
+          </div>
+          <div className="chub-controls">
+            <span className="chub-filter">Creation Time ▾</span>
+            <span className="chub-filter">Search…</span>
+            <span className="chub-filter">Includes Tags</span>
+            <span>{preview.characterCount || "0"} results</span>
+          </div>
+          <div className="chub-grid">
+            {SAMPLE_BOTS.map((bot, i) => (
+              <article key={bot.name} className="ant-card ant-card-bordered" aria-label={`${bot.name} (mock card)`}>
+                <div className="ant-card-head">
+                  <div className="ant-row card-title-row">
+                    <span className="chub-card-title">{bot.name}</span>
+                    <span className="chub-card-chats">💬 {bot.chats}</span>
+                  </div>
+                </div>
+                <div className="chub-card-inner">
+                  <div className="chub-cover" style={{ background: `linear-gradient(160deg, ${bot.hue}, #17110c)` }} aria-hidden>
+                    {bot.name.replace(/^The /, "")[0]}
+                    <span className="fake-ribbon">
+                      <span className="anticon-heart">♡</span> {120 + i * 37} · ⬇ {40 + i * 13} · {bot.tokens.replace(" tokens", "")}
+                    </span>
+                  </div>
+                  <div className="chub-card-side">
+                    <p className="quote-color">{bot.desc.length > 110 ? `${bot.desc.slice(0, 110)}…` : bot.desc}</p>
+                    <div className="chub-tags">
+                      {i % 3 !== 2 && <span className="ant-tag ant-tag-error" title="NSFW">🔥</span>}
+                      {bot.tags.map((t) => (
+                        <span key={t} className="ant-tag">{t}</span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="chub-card-foot">
+                  <span>@{bot.creator}</span>
+                  <span>3mo</span>
+                  <span aria-hidden>⋮</span>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="chub-pagination">‹ 1 · 2 · 3 ›</div>
+        </div>
+      </div>
+      <footer>Chub mock footer — navigation restyled only, never hidden.</footer>
+    </div>
+  );
+}
+
+// Per-platform drafts: Janitor and Chub each keep their own config,
+// bio, and loaded-design pointer. The stored draft is
+// { platforms: { janitor: snap, chub: snap } }; a pre-Chub draft
+// ({ config, preview, designId }) reads as the Janitor snapshot and
+// seeds Chub from it (same theme, custom CSS cleared because Janitor
+// custom rules target .pp-* selectors, bio reset to the sample so
+// the two bios start separate).
+function seededOtherPlatform(from: EditorSnapshot): EditorSnapshot {
+  return {
+    config: { ...structuredClone(from.config), customCss: "" },
+    preview: { ...from.preview, bio: DEFAULT_PREVIEW.bio },
+    designId: null,
+  };
+}
+function parseSnapshot(raw: unknown): EditorSnapshot {
+  const record = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  return {
+    config: sanitizeConfig(record.config),
+    preview: sanitizePreview(record.preview),
+    designId: typeof record.designId === "number" ? record.designId : null,
+  };
+}
+function serializeDraft(
+  platform: Platform,
+  active: EditorSnapshot,
+  inactive: Record<Platform, EditorSnapshot | null>,
+): string {
+  const other: Platform = platform === "janitor" ? "chub" : "janitor";
+  return JSON.stringify({
+    platforms: {
+      [platform]: active,
+      [other]: inactive[other] ?? seededOtherPlatform(active),
+    },
+  });
+}
+const PRISTINE_SNAPSHOT: EditorSnapshot = {
+  config: DEFAULT_CONFIG,
+  preview: DEFAULT_PREVIEW,
+  designId: null,
+};
+function pristineDraftJson(): string {
+  return serializeDraft("janitor", PRISTINE_SNAPSHOT, {
+    janitor: null,
+    chub: seededOtherPlatform(PRISTINE_SNAPSHOT),
+  });
+}
+
 // --------------------------------------------------------------------- app
 
 export function App() {
@@ -761,19 +979,27 @@ export function App() {
   const [placeSavedAt, setPlaceSavedAt] = useState<string | null>(null);
   const [saveName, setSaveName] = useState("");
   const [importText, setImportText] = useState("");
-  // A backup file the user picked, held until they confirm replacing
-  // everything in this browser with it.
-  const [pendingBackup, setPendingBackup] = useState<{ name: string; text: string } | null>(null);
   const [copied, setCopied] = useState("");
   // Janitor takes profile CSS as a <style> block inside About Me, after
   // the bio. The export offers both replacements: style only (paste over
   // the old <style> block, bio untouched) and bio + style (replace the
   // whole About Me, bio included). Raw CSS stays available too.
-  const [exportFormat, setExportFormat] = useState<"bioStyle" | "style" | "raw">("style");
+  const [exportFormat, setExportFormat] = useState<"bioStyle" | "style" | "raw" | "theme">("style");
+  // A backup file the user picked, held until they confirm replacing
+  // everything in this browser with it.
+  const [pendingBackup, setPendingBackup] = useState<{ name: string; text: string } | null>(null);
   // Preset wizard: closed, or open with an optional custom preset being
   // edited (its id is replaced on save-as-preset). The wizard works on
   // its own draft; cancelling leaves the current design untouched.
   const [wizard, setWizard] = useState<{ editingId: number | null } | null>(null);
+  // The other platform's draft snapshot (the active one lives in
+  // config/preview/currentDesignId). Version bumps re-serialize the
+  // combined draft for autosave after a platform switch.
+  const inactiveRef = useRef<Record<Platform, EditorSnapshot | null>>({
+    janitor: null,
+    chub: null,
+  });
+  const [inactiveVersion, setInactiveVersion] = useState(0);
 
   // ---------------------------------------------------------- undo/redo
   // History is in-memory snapshots of the design state only. It is never
@@ -963,8 +1189,8 @@ export function App() {
   }, [undo, redo]);
 
   const canSave = place.data?.canSave ?? false;
-  // The `${draftJson}\n${uiJson}` key last known to be saved, so
-  // autosave and the pagehide flush only write real changes.
+  // The `${draftJson}\n${uiJson}` key last known to be saved on the
+  // server, so autosave and the pagehide flush only write real changes.
   // Hydration seeds it with the restored state's key (below) — seeding
   // it with the raw stored draft instead never matched the combined
   // key, so every load fired a redundant save 900 ms later.
@@ -980,52 +1206,31 @@ export function App() {
   // the old in-memory draft over the just-restored one — neither in
   // the 900 ms before reload nor from the pagehide reload fires.
   const restoringBackupRef = useRef(false);
-  // The last autosave failure already shown, so a full/blocked store
-  // warns once instead of re-noticing on every debounced retry.
+  // The last autosave failure already shown, so a failing save warns
+  // once instead of re-noticing on every debounced retry.
   const autosaveErrorRef = useRef("");
-  const stateRef = useRef({ config, preview, ui, canSave, hydrated, currentDesignId });
-  stateRef.current = { config, preview, ui, canSave, hydrated, currentDesignId };
+  const cacheKey: string | null = null;
+  const stateRef = useRef({ config, preview, ui, canSave, hydrated, currentDesignId, cacheKey });
+  stateRef.current = { config, preview, ui, canSave, hydrated, currentDesignId, cacheKey };
 
-  // Hydrate once from browser-local storage (draft + interface state,
-  // via ./storage). There is no server and no account: this browser is
-  // the only place the draft lives, which is why Saved offers a JSON
-  // backup. All localStorage access goes through ./storage, whose keys
-  // carry this app's full name as prefix — hosted beside the bio
-  // editor on one origin, this app must never touch unprefixed keys
-  // that could be the other editor's.
+  // Hydrate once from the server place (draft + interface state). The
+  // server copy is authoritative; browser storage is only a cache because
+  // the Muse shell does not reliably keep it between visits. The cache is
+  // keyed by the server-verified viewer identity: drafts are private per
+  // person, so an unkeyed cache would hand one person's draft (bio text
+  // included) to whoever opens the Space next in the same browser
+  // profile. Legacy unkeyed entries are cleared, never read.
   useEffect(() => {
     if (hydrated || place.isPending) return;
     const data = place.data;
-    const draftJson: string | null = data?.draft ?? null;
-    const uiJson: string | null = data?.uiState ?? null;
-    // Restoring is not an edit: set state directly and start history
-    // empty, so undo never reaches behind the draft that was loaded.
-    const restored: EditorSnapshot = {
-      config: DEFAULT_CONFIG,
-      preview: DEFAULT_PREVIEW,
-      designId: null,
-    };
-    if (draftJson) {
-      try {
-        const parsed: unknown = JSON.parse(draftJson);
-        if (typeof parsed !== "object" || parsed === null) {
-          throw new Error("stored draft is not an object");
-        }
-        const record = parsed as Record<string, unknown>;
-        restored.config = sanitizeConfig(record.config);
-        restored.preview = sanitizePreview(record.preview);
-        restored.designId = typeof record.designId === "number" ? record.designId : null;
-      } catch {
-        // Corrupt draft: start from the default, but remember a stored
-        // draft exists so autosave doesn't stamp the defaults over it
-        // (see corruptDraftRef).
-        corruptDraftRef.current = true;
-      }
+    let draftJson: string | null = data?.draft ?? null;
+    let uiJson: string | null = data?.uiState ?? null;
+    try {
+      localStorage.removeItem("profile-css-draft");
+      localStorage.removeItem("profile-css-ui");
+    } catch {
+      // storage blocked; nothing to clear
     }
-    editorRef.current = restored;
-    setConfigState(restored.config);
-    setPreviewState(restored.preview);
-    setCurrentDesignIdState(restored.designId);
     let restoredUi: UiState = { ...DEFAULT_UI };
     if (uiJson) {
       try {
@@ -1034,6 +1239,45 @@ export function App() {
         // keep default interface
       }
     }
+    // Restoring is not an edit: set state directly and start history
+    // empty, so undo never reaches behind the draft that was loaded.
+    const snapshots: Record<Platform, EditorSnapshot> = {
+      janitor: { config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null },
+      chub: seededOtherPlatform(PRISTINE_SNAPSHOT),
+    };
+    if (draftJson) {
+      try {
+        const parsed: unknown = JSON.parse(draftJson);
+        if (typeof parsed !== "object" || parsed === null) {
+          throw new Error("stored draft is not an object");
+        }
+        const record = parsed as Record<string, unknown>;
+        if (typeof record.platforms === "object" && record.platforms !== null) {
+          const platforms = record.platforms as Record<string, unknown>;
+          snapshots.janitor = parseSnapshot(platforms.janitor);
+          snapshots.chub = platforms.chub
+            ? parseSnapshot(platforms.chub)
+            : seededOtherPlatform(snapshots.janitor);
+        } else {
+          // Pre-Chub draft: it is the Janitor draft; Chub seeds from it.
+          snapshots.janitor = parseSnapshot(record);
+          snapshots.chub = seededOtherPlatform(snapshots.janitor);
+        }
+      } catch {
+        // Corrupt draft: start from the default, but remember a stored
+        // draft exists so autosave doesn't stamp the defaults over it
+        // (see corruptDraftRef).
+        corruptDraftRef.current = true;
+      }
+    }
+    const restored = snapshots[restoredUi.platform];
+    const otherPlatform: Platform = restoredUi.platform === "janitor" ? "chub" : "janitor";
+    inactiveRef.current = { janitor: null, chub: null, [otherPlatform]: snapshots[otherPlatform] };
+    setInactiveVersion((v) => v + 1);
+    editorRef.current = restored;
+    setConfigState(restored.config);
+    setPreviewState(restored.preview);
+    setCurrentDesignIdState(restored.designId);
     setUi(restoredUi);
     if (data?.updated_at) setPlaceSavedAt(data.updated_at);
     // Seed the saved-key with the restored state exactly as the
@@ -1041,40 +1285,77 @@ export function App() {
     // nothing — and a fresh user (no stored draft at all) still gets
     // interface-only changes saved, since their key starts at the
     // pristine default and any toggle moves it.
-    lastSavedRef.current = `${JSON.stringify({
-      config: restored.config,
-      preview: restored.preview,
-      designId: restored.designId,
-    })}\n${JSON.stringify(restoredUi)}`;
+    lastSavedRef.current = `${serializeDraft(restoredUi.platform, restored, inactiveRef.current)}\n${JSON.stringify(restoredUi)}`;
     setHydrated(true);
   }, [place.isPending, place.data, hydrated]);
 
+  const platform = ui.platform;
   const draftJson = useMemo(
-    () => JSON.stringify({ config, preview, designId: currentDesignId }),
-    [config, preview, currentDesignId],
+    () =>
+      serializeDraft(
+        platform,
+        { config, preview, designId: currentDesignId },
+        inactiveRef.current,
+      ),
+    // inactiveVersion: the inactive snapshot lives in a ref; a switch
+    // bumps the version so the combined draft re-serializes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config, preview, currentDesignId, platform, inactiveVersion],
   );
   const uiJson = useMemo(() => JSON.stringify(ui), [ui]);
-  const pristine = useMemo(
-    () =>
-      JSON.stringify({ config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null }) ===
-      draftJson,
-    [draftJson],
-  );
+  const pristine = useMemo(() => draftJson === pristineDraftJson(), [draftJson]);
 
-  // Autosave draft + interface state to browser-local storage,
+  // Switch sites: park the current draft under its platform, load the
+  // other platform's (seeding it from the current theme the first
+  // time), and start history empty — undo never crosses platforms.
+  const switchPlatform = (next: Platform) => {
+    if (next === platform) return;
+    inactiveRef.current = { ...inactiveRef.current, [platform]: editorRef.current };
+    const target = inactiveRef.current[next] ?? seededOtherPlatform(editorRef.current);
+    inactiveRef.current = { ...inactiveRef.current, [next]: null };
+    pastRef.current = [];
+    futureRef.current = [];
+    burstRef.current = null;
+    applySnapshot(target);
+    setHistoryVersion((v) => v + 1);
+    setInactiveVersion((v) => v + 1);
+    setWizard(null);
+    // "theme" (User Theme .css) exists only on Chub; without this,
+    // switching back to Janitor leaves the textarea on Raw CSS with
+    // no format button pressed.
+    if (next === "janitor") setExportFormat((f) => (f === "theme" ? "style" : f));
+    setUi((u) => ({ ...u, platform: next }));
+    setNotice(
+      next === "chub"
+        ? "Chub mode: same presets and theme, Chub selectors and export. Your Chub draft, bio, and saved designs are kept separately from Janitor's."
+        : "Janitor mode: your Janitor draft, bio, and saved designs are as you left them.",
+    );
+  };
+
+  // Autosave draft + interface state to per-person server storage,
   // debounced, only when something actually changed since the last
   // saved key. Interface-only changes save too, even while the design
   // is still the pristine default. The one exception: untouched
   // defaults standing in for a corrupt stored draft are never stamped
-  // over it until the design is edited;
+  // over it (nor into the browser cache) until the design is edited;
   // interface state still saves on its own in the meantime.
   useEffect(() => {
     if (!hydrated || restoringBackupRef.current) return;
     const blockedDraft = corruptDraftRef.current && pristine;
+    if (cacheKey) {
+      try {
+        if (!blockedDraft) localStorage.setItem(cacheDraftKey(cacheKey), draftJson);
+        localStorage.setItem(cacheUiKey(cacheKey), uiJson);
+      } catch {
+        // Cache only — server is the record. A full shared quota
+        // (QuotaExceededError) just means no browser fallback this
+        // time; the server save below is what must not fail silently.
+      }
+    }
     if (!canSave) return;
     const key = `${draftJson}\n${uiJson}`;
     if (key === lastSavedRef.current) return;
-    const timer = window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
       if (restoringBackupRef.current) return;
       lastSavedRef.current = key;
       api
@@ -1088,13 +1369,12 @@ export function App() {
           // Forget the key so the pagehide flush retries this state;
           // leave it alone if a newer save has already claimed it.
           if (lastSavedRef.current === key) lastSavedRef.current = "";
-          // Autosave is the only thing keeping the draft here, so a
-          // failure (full shared quota, blocked storage) must not be
-          // silent — warn once per distinct failure, not per retry.
+          // Warn once per distinct failure, not per retry: a draft
+          // that isn't autosaving shouldn't look saved.
           const message =
             e instanceof Error
               ? `Your draft isn't autosaving: ${e.message}`
-              : "Your draft isn't autosaving in this browser. Copy bio + style or a design bundle from Export to keep your work.";
+              : "Your draft isn't autosaving. Copy bio + style or a design bundle from Export to keep your work.";
           if (autosaveErrorRef.current !== message) {
             autosaveErrorRef.current = message;
             setNotice(message);
@@ -1102,30 +1382,38 @@ export function App() {
         });
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [draftJson, uiJson, hydrated, canSave, pristine]);
+  }, [draftJson, uiJson, hydrated, canSave, pristine, cacheKey]);
 
   // Flush immediately when the page hides, so the last change before
   // leaving is durable — but only when something actually changed
   // since the last saved key, under the same corrupt-draft guard as
-  // autosave. localStorage writes are synchronous, so they land even
-  // during pagehide.
+  // autosave. The write goes over a keepalive fetch so the browser
+  // lets it finish after pagehide; keepalive bodies cap around
+  // 64 KiB, so an oversized draft falls back to a normal fetch (the
+  // debounced autosave and browser cache are its backstops).
   useEffect(() => {
     const flush = () => {
       if (restoringBackupRef.current) return;
       const s = stateRef.current;
       if (!s.hydrated || !s.canSave) return;
-      const draft = JSON.stringify({
-        config: s.config,
-        preview: s.preview,
-        designId: s.currentDesignId,
-      });
+      const draft = serializeDraft(
+        s.ui.platform,
+        { config: s.config, preview: s.preview, designId: s.currentDesignId },
+        inactiveRef.current,
+      );
       const uiState = JSON.stringify(s.ui);
       const key = `${draft}\n${uiState}`;
       if (key === lastSavedRef.current) return;
-      const pristineDraft =
-        draft ===
-        JSON.stringify({ config: DEFAULT_CONFIG, preview: DEFAULT_PREVIEW, designId: null });
+      const pristineDraft = draft === pristineDraftJson();
       const blockedDraft = corruptDraftRef.current && pristineDraft;
+      if (s.cacheKey) {
+        try {
+          if (!blockedDraft) localStorage.setItem(cacheDraftKey(s.cacheKey), draft);
+          localStorage.setItem(cacheUiKey(s.cacheKey), uiState);
+        } catch {
+          // cache only; server is the record (see autosave above)
+        }
+      }
       const args = blockedDraft ? { uiState } : { draft, uiState };
       const client =
         new TextEncoder().encode(JSON.stringify(args)).length <= 60_000 ? keepaliveApi : api;
@@ -1187,7 +1475,19 @@ export function App() {
   });
   const deleteCustomPreset = useMutation({
     mutationFn: (id: number) => api.deleteCustomPreset({ id }),
-    onSuccess: (r) => {
+    onSuccess: (r, id) => {
+      // Drop the preset's interface refs too, or favorites/recents
+      // counts stay inflated and its atmosphere choice lingers.
+      const key = `mine:${id}`;
+      setUi((u) => {
+        const { [key]: _dropped, ...presetAtmosphere } = u.presetAtmosphere;
+        return {
+          ...u,
+          favoritePresets: u.favoritePresets.filter((n) => n !== key),
+          recentPresets: u.recentPresets.filter((n) => n !== key),
+          presetAtmosphere,
+        };
+      });
       setNotice(r.ok ? "Preset deleted from My presets." : "That preset was already gone.");
       queryClient.invalidateQueries({ queryKey: ["customPresets"] });
     },
@@ -1216,34 +1516,70 @@ export function App() {
     onToggle: () => toggleSection(title),
   });
 
-  const css = useMemo(() => exportCss(config), [config]);
-  const styleBlock = useMemo(() => exportStyleBlock(config), [config]);
-  const bioStyleBlock = useMemo(
-    () => exportBioAndStyleBlock(config, preview.bio),
-    [config, preview.bio],
+  const isChub = platform === "chub";
+  const css = useMemo(
+    () => (isChub ? exportChubStyleBlock(config).replace(/^<style>|<\/style>\n$/g, "") : exportCss(config)),
+    [config, isChub],
   );
+  const styleBlock = useMemo(
+    () => (isChub ? exportChubStyleBlock(config) : exportStyleBlock(config)),
+    [config, isChub],
+  );
+  const bioStyleBlock = useMemo(
+    () =>
+      isChub
+        ? exportChubBioAndStyle(config, preview.bio)
+        : exportBioAndStyleBlock(config, preview.bio),
+    [config, preview.bio, isChub],
+  );
+  const themeCss = useMemo(() => chubThemeCss(config), [config]);
+  const themePanelValues = useMemo(() => chubThemePanelValues(config), [config]);
   const seededBio = isSeededBio(preview.bio);
   const bioEmpty = preview.bio.trim() === "";
-  const issues = useMemo(
-    () => [
+  // HTML pasted into the plain-text bio field (copied from Janitor's
+  // About Me or a profile page) exports as escaped, visible tags —
+  // the "&lt;p&gt;…" plain-text look on the live profile. Detected
+  // here so Export can warn and offer conversion instead of letting
+  // Copy bio + style ship it silently.
+  const bioHtml = useMemo(() => detectBioHtml(preview.bio), [preview.bio]);
+  const issues = useMemo(() => {
+    if (isChub) {
+      const note = chubFollowLabelNote(config);
+      return [
+        ...validateChubCustomCss(config.customCss),
+        ...followLabelIssues(config),
+        ...(note && followLabelIssues(config).length === 0
+          ? [{ level: "warning" as const, message: note }]
+          : []),
+      ];
+    }
+    return [
       ...validateCustomCss(config.customCss, {
         hasGeneratedFollowLabel: [config.buttons.followLabel, config.buttons.followingLabel].some(
           (label) => cleanFollowLabel(label) !== "" && !isDangerousFollowLabel(label),
         ),
       }),
       ...followLabelIssues(config),
-    ],
-    [config],
-  );
+    ];
+  }, [config, isChub]);
   const errors = issues.filter((i) => i.level === "error");
   const warnings = issues.filter((i) => i.level === "warning");
   // Paste simulation: would Janitor's About Me renderer apply this
   // block whole, or cut it and print the rest as bio text?
-  const pasteCheck = useMemo(() => validateStyleBlock(styleBlock), [styleBlock]);
+  const pasteCheck = useMemo(
+    () => (isChub ? validateChubStyleBlock(styleBlock) : validateStyleBlock(styleBlock)),
+    [styleBlock, isChub],
+  );
   const pasteErrors = pasteCheck.issues.filter((i) => i.level === "error");
   const bioPasteCheck = useMemo(
-    () => validateBioAndStyleBlock(bioStyleBlock),
-    [bioStyleBlock],
+    () =>
+      isChub
+        ? {
+            ...validateChubBioAndStyle(bioStyleBlock),
+            paragraphCount: preview.bio.split(/\n\s*\n/).filter((para) => para.trim()).length,
+          }
+        : validateBioAndStyleBlock(bioStyleBlock),
+    [bioStyleBlock, isChub, preview.bio],
   );
   const bioPasteErrors = bioPasteCheck.issues.filter((i) => i.level === "error");
   const contrast = useMemo(() => contrastChecks(config), [config]);
@@ -1252,13 +1588,39 @@ export function App() {
   const bioExportBlocked = exportBlocked || bioPasteErrors.length > 0 || bioEmpty;
 
   const copyText = async (text: string, what: string, notice?: string) => {
+    // The character count rides along in the notice so a truncated
+    // clipboard is visible against the Export check / textarea count
+    // instead of silently pasting a partial theme.
+    const done = () => {
+      setCopied(what);
+      setNotice(`${notice ?? `${what} copied.`} (${text.length.toLocaleString()} characters)`);
+      window.setTimeout(() => setCopied(""), 2500);
+    };
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(what);
-      setNotice(notice ?? `${what} copied.`);
-      window.setTimeout(() => setCopied(""), 2500);
+      done();
+      return;
     } catch {
-      setNotice("Copy failed — select the text and copy it manually.");
+      // Sandboxed iframes can refuse the async clipboard API; fall
+      // back to selecting a temporary textarea and execCommand.
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      // readOnly + explicit range: iOS Safari / mobile WebViews
+      // otherwise select unreliably (or zoom) on a bare select().
+      ta.readOnly = true;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (!ok) throw new Error("execCommand copy refused");
+      done();
+    } catch {
+      setNotice("Copy failed — select the text in the box below and copy it manually.");
     }
   };
 
@@ -1278,10 +1640,113 @@ export function App() {
     (config.name || "profile-theme").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") ||
     "profile-theme";
   const downloadBioStyleBlock = () =>
-    downloadText(bioStyleBlock, `${themeSlug}-bio-and-style.txt`, "text/plain", "Bio + style");
+    downloadText(bioStyleBlock, `${themeSlug}-${platform}-bio-and-style.txt`, "text/plain", "Bio + style");
   const downloadStyleBlock = () =>
-    downloadText(styleBlock, `${themeSlug}-style-block.txt`, "text/plain", "<style> block");
-  const downloadCss = () => downloadText(css, `${themeSlug}.css`, "text/css", "Raw CSS");
+    downloadText(styleBlock, `${themeSlug}-${platform}-style-block.txt`, "text/plain", "<style> block");
+  const downloadCss = () => downloadText(css, `${themeSlug}-${platform}.css`, "text/css", "Raw CSS");
+  const downloadThemeCss = () =>
+    downloadText(themeCss, `${themeSlug}-chub-user-theme.css`, "text/css", "Chub User Theme CSS");
+
+  const downloadBackup = () =>
+    downloadText(
+      exportBackupJson(),
+      "praesidium-janitor-profile-editor-backup.json",
+      "application/json",
+      "Backup",
+    );
+
+  const pickBackupFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      setPendingBackup({ name: file.name, text: await file.text() });
+    } catch {
+      setNotice("That backup file couldn't be read. Nothing was changed.");
+    }
+  };
+
+  const restoreBackup = () => {
+    if (!pendingBackup) return;
+    restoringBackupRef.current = true;
+    try {
+      const { designCount, presetCount } = importBackupJson(pendingBackup.text);
+      setPendingBackup(null);
+      setNotice(
+        `Backup restored: ${designCount} saved ${designCount === 1 ? "design" : "designs"}, ${presetCount} custom ${presetCount === 1 ? "preset" : "presets"}, draft, and preferences. Reloading so the editor opens on them…`,
+      );
+      window.setTimeout(() => window.location.reload(), 900);
+    } catch (e) {
+      restoringBackupRef.current = false;
+      setPendingBackup(null);
+      setNotice(e instanceof Error ? e.message : "That backup couldn't be restored.");
+    }
+  };
+
+  // The two paste-ready copies, rendered at the top of Export AND
+  // duplicated in Downloads & other formats and directly above the
+  // format textarea — on a phone those lower spots are where a person
+  // actually is when they go looking for a copy button, and the top
+  // pair is screens away. One renderer so every copy stays identical
+  // (same text, same disabled rules, same Copied ✓ feedback).
+  const pasteReadyCopyButtons = (location: "top" | "downloads" | "textarea") => {
+    const where =
+      location === "downloads"
+        ? " (in Downloads & other formats)"
+        : location === "textarea"
+          ? " (above the export text box)"
+          : "";
+    const bioLabel = isChub
+      ? "Copy bio + style (whole Chub bio)"
+      : "Copy bio + style (whole About me)";
+    const styleLabel = "Copy style only (replace old style block)";
+    return (
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <button
+          type="button"
+          disabled={bioExportBlocked}
+          aria-label={`${copied === "Bio + style" ? "Copied ✓ — " : ""}${bioLabel}${where}`}
+          onClick={() => {
+            setExportFormat("bioStyle");
+            copyText(
+              bioStyleBlock,
+              "Bio + style",
+              isChub
+                ? "Bio + style copied — replace your whole Chub profile bio with it; your bio is included."
+                : "Bio + style copied — replace the whole About Me with it; your bio is included.",
+            );
+          }}
+          className={`w-full rounded-lg px-4 py-3 disabled:opacity-40 sm:w-auto ${
+            seededBio || bioEmpty
+              ? "border border-[var(--border)] bg-[var(--surface)]"
+              : "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+          }`}
+        >
+          {copied === "Bio + style" ? "Copied ✓" : bioLabel}
+        </button>
+        <button
+          type="button"
+          disabled={exportBlocked}
+          aria-label={`${copied === "Style only" ? "Copied ✓ — " : ""}${styleLabel}${where}`}
+          onClick={() => {
+            setExportFormat("style");
+            copyText(
+              styleBlock,
+              "Style only",
+              isChub
+                ? "Style only copied — paste it over the old <style>…</style> block in your Chub bio only. Replacing the whole bio with this would eat your words."
+                : "Style only copied — paste it over the old <style>…</style> block only. Replacing the whole About Me with this would eat your bio.",
+            );
+          }}
+          className={`w-full rounded-lg px-4 py-3 disabled:opacity-40 sm:w-auto ${
+            seededBio || bioEmpty
+              ? "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+              : "border border-[var(--border)] bg-[var(--surface)]"
+          }`}
+        >
+          {copied === "Style only" ? "Copied ✓" : styleLabel}
+        </button>
+      </div>
+    );
+  };
 
   // Applying any preset — built-in, custom, or a wizard finish — keeps
   // the person's bio text, credit line, and custom CSS. Only the theme
@@ -1380,40 +1845,6 @@ export function App() {
     }
   };
 
-  const downloadBackup = () =>
-    downloadText(
-      exportBackupJson(),
-      "praesidium-janitor-profile-editor-backup.json",
-      "application/json",
-      "Backup",
-    );
-
-  const pickBackupFile = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      setPendingBackup({ name: file.name, text: await file.text() });
-    } catch {
-      setNotice("That backup file couldn't be read. Nothing was changed.");
-    }
-  };
-
-  const restoreBackup = () => {
-    if (!pendingBackup) return;
-    restoringBackupRef.current = true;
-    try {
-      const { designCount, presetCount } = importBackupJson(pendingBackup.text);
-      setPendingBackup(null);
-      setNotice(
-        `Backup restored: ${designCount} saved ${designCount === 1 ? "design" : "designs"}, ${presetCount} custom ${presetCount === 1 ? "preset" : "presets"}, draft, and preferences. Reloading so the editor opens on them…`,
-      );
-      window.setTimeout(() => window.location.reload(), 900);
-    } catch (e) {
-      restoringBackupRef.current = false;
-      setPendingBackup(null);
-      setNotice(e instanceof Error ? e.message : "That backup couldn't be restored.");
-    }
-  };
-
   const importBundle = () => {
     try {
       const parsed = JSON.parse(importText) as Record<string, unknown>;
@@ -1436,7 +1867,15 @@ export function App() {
         null,
       );
       setImportText("");
-      setNotice("Design bundle imported. Your bio text was kept.");
+      const fromPlatform =
+        parsed.platform === "janitor" || parsed.platform === "chub"
+          ? parsed.platform
+          : null;
+      setNotice(
+        fromPlatform && fromPlatform !== platform
+          ? `Design bundle imported. Heads up: it was exported in ${fromPlatform === "chub" ? "Chub" : "Janitor"} mode, so its custom CSS targets ${fromPlatform === "chub" ? "Chub" : "Janitor"} selectors — check Custom CSS before exporting here. Your bio text was kept.`
+          : "Design bundle imported. Your bio text was kept.",
+      );
     } catch {
       setNotice("That doesn't look like a design bundle (JSON). Nothing was changed.");
     }
@@ -1464,9 +1903,34 @@ export function App() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] flex-wrap items-center px-3 py-2">
-          <span className="mr-3 hidden font-semibold lg:block">
-            Praesidium <span className="font-normal text-[var(--dim)]">Janitor Profile Editor</span>
-          </span>
+          <div className="mr-3 flex rounded-lg border border-[var(--border)] p-0.5" role="group" aria-label="Platform">
+            {(
+              [
+                ["janitor", "Janitor"],
+                ["chub", "Chub"],
+              ] as Array<[Platform, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={platform === value}
+                aria-label={`${label} platform mode`}
+                title={
+                  value === "chub"
+                    ? "Design for chub.ai: Chub selectors, bio style block + User Theme CSS export. Draft, bio, and saved designs are separate from Janitor's."
+                    : "Design for JanitorAI: About Me style block export. Draft, bio, and saved designs are separate from Chub's."
+                }
+                onClick={() => switchPlatform(value)}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+                  platform === value
+                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                    : "text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <nav aria-label="Editor views" className="flex">
             {views.map(([v, label]) => (
               <button
@@ -1591,9 +2055,13 @@ export function App() {
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-[var(--dim)]">
                 <li>Pick a preset below (search, category, ★ favorites, recent), build your own with the <strong className="text-[var(--text)]">Preset wizard</strong>, then adjust each part of the page top to bottom. Presets with a falling effect (snow, sparkles, petals…) have an atmosphere toggle on their row, remembered per preset. The mock profile updates live; use the <strong className="text-[var(--text)]">Jump to section</strong> menu to skip around.</li>
                 <li><strong className="text-[var(--text)]">Undo/redo</strong> are in the header (<code>Ctrl/Cmd+Z</code>, add <code>Shift</code> to redo). Applying a preset is one step back.</li>
-                <li><strong className="text-[var(--text)]">Split</strong> keeps controls and preview side by side on wide windows. Check the <strong className="text-[var(--text)]">Phone</strong> preview width (above the mock) — Janitor profiles clip badly around 576px.</li>
-                <li>In <strong className="text-[var(--text)]">Export</strong>: <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the <em>whole</em> About Me (bio included); <strong className="text-[var(--text)]">Copy style only</strong> pastes over just the old <code>&lt;style&gt;…&lt;/style&gt;</code> block. <strong className="text-[var(--text)]">Replacing the whole About Me with style only eats your bio.</strong> Full pasting instructions live in Export.</li>
-                <li>Fonts are only ones Janitor already loads. Your draft, place, favorites, and saved designs are saved in this browser — download a JSON backup from Saved to move them or keep a copy.</li>
+                <li><strong className="text-[var(--text)]">Split</strong> keeps controls and preview side by side on wide windows. Check the <strong className="text-[var(--text)]">Phone</strong> preview width (above the mock){isChub ? " — Chub stacks the profile column above your cards on narrow screens." : " — Janitor profiles clip badly around 576px."}</li>
+                {isChub ? (
+                  <li>In <strong className="text-[var(--text)]">Export</strong> there are two Chub surfaces: <strong className="text-[var(--text)]">bio + style</strong> pasted into your profile bio (visitors see it), and a <strong className="text-[var(--text)]">User Theme .css file</strong> for Edit Theme → Upload Custom CSS (only your own view). Full instructions live in Export.</li>
+                ) : (
+                  <li>In <strong className="text-[var(--text)]">Export</strong>: <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the <em>whole</em> About Me (bio included); <strong className="text-[var(--text)]">Copy style only</strong> pastes over just the old <code>&lt;style&gt;…&lt;/style&gt;</code> block. <strong className="text-[var(--text)]">Replacing the whole About Me with style only eats your bio.</strong> Full pasting instructions live in Export.</li>
+                )}
+                <li>{isChub ? "Fonts are the Janitor-loaded list; on Chub they render only where Chub or the visitor's device provides them, with generic fallbacks. " : "Fonts are only ones Janitor already loads. "}Your draft, place, favorites, and saved designs are saved in this browser, separately per platform — download a JSON backup from Saved to move them or keep a copy.</li>
               </ul>
             </div>
           )}
@@ -1631,59 +2099,41 @@ export function App() {
           ) : ui.view === "export" ? (
             <div className="py-3">
               <h2 className="text-lg font-semibold">Export profile CSS</h2>
-              <p className="mt-1 text-sm text-[var(--dim)]">
-                Janitor keeps profile CSS inside <strong className="text-[var(--text)]">Profile Settings → About me</strong> as a <code>&lt;style&gt;</code> block after your bio. Pick the copy that matches what you are replacing:
+              {isChub ? (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Chub has <strong className="text-[var(--text)]">two different CSS surfaces</strong>.
+                  Visitor-visible profile styling is HTML + a one-line <code>&lt;style&gt;</code> block
+                  inside your <strong className="text-[var(--text)]">profile bio</strong> (verified live
+                  on chub.ai 2026-12-28; the deprecated characterhub.org prints it as text instead).
+                  Separately, <strong className="text-[var(--text)]">Edit Theme → Upload Custom CSS</strong>{" "}
+                  takes a plain .css file that themes <em>only your own view</em> of chat and site —
+                  visitors never see it. Both exports are below; don't mix them up.
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Janitor keeps profile CSS inside <strong className="text-[var(--text)]">Profile Settings → About me</strong> as a <code>&lt;style&gt;</code> block after your bio. Pick the copy that matches what you are replacing:
+                </p>
+              )}
+              <div className="mt-4">{pasteReadyCopyButtons("top")}</div>
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                These two are the paste-ready copies for {isChub ? "your Chub bio" : "Janitor About Me"} — each
+                includes the <code>&lt;style&gt;</code> wrapper. Raw CSS further down has no wrapper:
+                pasting it into {isChub ? "your bio" : "About Me"} prints it as plain text instead of applying it.
               </p>
-              <div className="mt-4 flex flex-wrap">
-                <button
-                  type="button"
-                  disabled={bioExportBlocked}
-                  onClick={() => {
-                    setExportFormat("bioStyle");
-                    copyText(
-                      bioStyleBlock,
-                      "Bio + style",
-                      "Bio + style copied — replace the whole About Me with it; your bio is included.",
-                    );
-                  }}
-                  className={`mb-2 mr-2 rounded-lg px-4 py-2.5 disabled:opacity-40 ${
-                    seededBio || bioEmpty
-                      ? "border border-[var(--border)] bg-[var(--surface)]"
-                      : "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
-                  }`}
-                >
-                  {copied === "Bio + style" ? "Copied ✓" : "Copy bio + style (whole About me)"}
-                </button>
-                <button
-                  type="button"
-                  disabled={exportBlocked}
-                  onClick={() => {
-                    setExportFormat("style");
-                    copyText(
-                      styleBlock,
-                      "Style only",
-                      "Style only copied — paste it over the old <style>…</style> block only. Replacing the whole About Me with this would eat your bio.",
-                    );
-                  }}
-                  className={`mb-2 mr-2 rounded-lg px-4 py-2.5 disabled:opacity-40 ${
-                    seededBio || bioEmpty
-                      ? "bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
-                      : "border border-[var(--border)] bg-[var(--surface)]"
-                  }`}
-                >
-                  {copied === "Style only" ? "Copied ✓" : "Copy style only (replace old style block)"}
-                </button>
-              </div>
               <div className="mt-4">
                 <label htmlFor="export-bio" className="text-sm font-semibold">
                   Your bio text
                 </label>
                 <p className="mt-0.5 text-sm text-[var(--dim)]">
-                  Your real About Me words. Saved in this browser with your draft, shown in
+                  Your real {isChub ? "Chub bio" : "About Me"} words (kept separate per platform). Saved in this browser with your draft, shown in
                   the preview, and included in <strong className="text-[var(--text)]">Copy bio + style</strong> —
                   keep it current here and a style update never has to eat it. Plain
                   text: a blank line starts a new paragraph, a single line break stays
-                  a line break. {preview.bio.length.toLocaleString()} / {BIO_MAX_LENGTH.toLocaleString()} characters.
+                  a line break, and <code>[label](https://…)</code> makes a link. HTML
+                  tags print as visible text, so a bio copied from{" "}
+                  {isChub ? "Janitor" : "a profile page"} needs converting first — a
+                  button appears below if this field contains HTML.{" "}
+                  {preview.bio.length.toLocaleString()} / {BIO_MAX_LENGTH.toLocaleString()} characters.
                 </p>
                 {seededBio && (
                   <p className="mt-1.5 text-sm text-[var(--warn)]">
@@ -1695,7 +2145,7 @@ export function App() {
                 {bioEmpty && (
                   <p className="mt-1.5 text-sm text-[var(--warn)]">
                     ⚠ The bio field is empty, so Copy bio + style is off — it would
-                    replace your whole About Me with style alone. Type your bio here,
+                    replace your whole {isChub ? "Chub bio" : "About Me"} with style alone. Type your bio here,
                     or use Copy style only over the old style block.
                   </p>
                 )}
@@ -1705,20 +2155,68 @@ export function App() {
                   rows={7}
                   maxLength={BIO_MAX_LENGTH}
                   onChange={(e) => setPreview((p) => ({ ...p, bio: e.target.value }))}
-                  placeholder="Your about-me bio…"
+                  placeholder={isChub ? "Your Chub bio…" : "Your about-me bio…"}
                   className="mt-1.5 w-full px-3 py-2 text-sm leading-relaxed"
                 />
+                {bioHtml && (
+                  <div className="mt-2 rounded-xl border border-[var(--warn)] bg-[var(--surface)] p-3">
+                    <p className="text-sm text-[var(--warn)]">
+                      ⚠ This bio contains HTML tags (
+                      {bioHtml.tags.map((t) => `<${t}>`).join(", ")})
+                      {bioHtml.escaped ? ", in escaped form," : ""} — probably
+                      copied from {isChub ? "Janitor's About Me" : "a profile page"}. This
+                      field is plain text, so Copy bio + style would print those tags as
+                      visible text on your {isChub ? "Chub profile" : "About Me"} (the{" "}
+                      {"&lt;p&gt;…"} look) and encode underscores in link URLs. Convert it
+                      first: paragraphs and line breaks are kept, links become{" "}
+                      <code>[label](url)</code>
+                      {bioHtml.hasStyleBlock
+                        ? ", and the pasted <style> block is dropped (the editor generates its own)"
+                        : ""}
+                      .
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const converted = convertBioHtmlToPlainText(preview.bio);
+                        commit(
+                          { preview: { ...editorRef.current.preview, bio: converted } },
+                          null,
+                        );
+                        setNotice(
+                          "Bio converted from HTML to plain text — paragraphs, line breaks, and links kept. Undo brings the HTML version back if that wasn't what you wanted.",
+                        );
+                      }}
+                      className="mt-2 w-full rounded-lg bg-[var(--accent)] px-4 py-3 font-semibold text-[var(--on-accent)] sm:w-auto"
+                    >
+                      Convert HTML bio to plain text
+                    </button>
+                    <p className="mt-2 text-sm text-[var(--dim)]">
+                      If those tags are meant to show literally, leave the bio as is —
+                      export prints them as text on purpose then.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
                 <h3 className="text-sm font-semibold">Export check</h3>
                 {pasteErrors.length === 0 ? (
                   <p className="mt-1.5 text-sm text-[var(--ok)]">
-                    ✓ Paste check: {pasteCheck.ruleCount} rules,{" "}
-                    {pasteCheck.length.toLocaleString()} characters, one rule per line with
-                    no comments, blank lines, indented lines, or <code>*</code>/<code>/</code>/<code>~</code>{" "}
-                    characters — the shape Janitor's About Me applies whole instead of
-                    printing as bio text.
+                    {isChub ? (
+                      <>✓ Chub paste check: {pasteCheck.ruleCount} rules, {pasteCheck.length.toLocaleString()}{" "}
+                      characters, CSS all on one line inside one <code>&lt;style&gt;</code> block, Follow/Block/
+                      navigation/🔥 untouched. Chub's bio length limit isn't publicly documented, so
+                      length is reported, not blocked. First live paste (2026-12-29) landed the
+                      style block in the bio; still check your profile after pasting, and keep the
+                      bio text above plain — HTML in it prints as visible tags.</>
+                    ) : (
+                      <>✓ Paste check: {pasteCheck.ruleCount} rules,{" "}
+                      {pasteCheck.length.toLocaleString()} characters, one rule per line with
+                      no comments, blank lines, indented lines, or <code>*</code>/<code>/</code>/<code>~</code>/<code>+</code>{" "}
+                      characters — the shape Janitor's About Me applies whole instead of
+                      printing as bio text.</>
+                    )}
                   </p>
                 ) : (
                   pasteErrors.map((e, i) => (
@@ -1730,17 +2228,18 @@ export function App() {
                   .map((w, i) => (
                     <p key={`pw${i}`} className="mt-1.5 text-sm text-[var(--warn)]">⚠ {w.message}</p>
                   ))}
-                {!bioEmpty && bioPasteErrors.length === 0 && (
+                {!bioEmpty && bioPasteErrors.length === 0 && !bioHtml && (
                   <p className="mt-1.5 text-sm text-[var(--ok)]">
                     ✓ Bio + style check: {bioPasteCheck.paragraphCount}{" "}
                     {bioPasteCheck.paragraphCount === 1 ? "bio paragraph" : "bio paragraphs"},{" "}
-                    {bioPasteCheck.length.toLocaleString()} characters all together, no
-                    blank line between the bio and the style block — safe to replace
-                    the whole About Me with.
+                    {bioPasteCheck.length.toLocaleString()} characters all together
+                    {isChub
+                      ? ", bio wrapped in its panel div with the one-line style block after it — safe to replace the whole Chub bio with."
+                      : ", plain bio text immediately followed by the style block on the same line, tags hugging the CSS and no blank line or newline around them — safe to replace the whole About Me with."}
                   </p>
                 )}
                 {bioPasteCheck.issues
-                  .filter((issue) => issue.message.startsWith("Bio + style check"))
+                  .filter((issue) => issue.message.toLowerCase().includes("bio + style check"))
                   .map((issue, i) =>
                   issue.level === "error" ? (
                     <p key={`bp${i}`} className="mt-1.5 text-sm text-[var(--danger)]">⛔ {issue.message}</p>
@@ -1756,9 +2255,9 @@ export function App() {
                 ))}
                 {exportBlocked && (
                   <p className="mt-2 text-sm text-[var(--dim)]">
-                    Export is blocked until the errors are fixed — they'd either be
-                    stripped by Janitor, break its malicious-CSS rules, or make About Me
-                    print the CSS as plain text.
+                    {isChub
+                      ? "Export is blocked until the errors are fixed — they'd break out of the bio style block or hide/obstruct Follow, Block, navigation, or the NSFW flame."
+                      : "Export is blocked until the errors are fixed — they'd either be stripped by Janitor, break its malicious-CSS rules, or make About Me print the CSS as plain text."}
                   </p>
                 )}
               </div>
@@ -1779,15 +2278,17 @@ export function App() {
 
               <p className="text-xs text-[var(--dim)]">
                 <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the
-                whole About Me (bio included).{" "}
+                whole {isChub ? "Chub bio" : "About Me"} (bio included).{" "}
                 <strong className="text-[var(--text)]">Copy style only</strong> replaces just
-                the old <code>&lt;style&gt;…&lt;/style&gt;</code> block — never the whole
-                About Me, or your bio is eaten. Raw CSS is the same stylesheet without
-                the tags.
+                the old <code>&lt;style&gt;…&lt;/style&gt;</code> block — never the whole{" "}
+                {isChub ? "bio" : "About Me"}, or your bio is eaten. Raw CSS (advanced, further down)
+                is the same stylesheet without the tags — never paste it into{" "}
+                {isChub ? "your bio" : "About Me"}; without the wrapper it prints as plain text.
+                {isChub && " The User Theme .css file below is a different surface entirely (your own view only)."}
               </p>
 
               <div className="mt-4">
-                <label htmlFor="theme-name" className="text-sm text-[var(--dim)]">Theme name (for your saved design and download filenames — not pasted to Janitor; comments cut its stylesheet)</label>
+                <label htmlFor="theme-name" className="text-sm text-[var(--dim)]">{isChub ? "Theme name (for your saved design, download filenames, and the User Theme file header)" : "Theme name (for your saved design and download filenames — not pasted to Janitor; comments cut its stylesheet)"}</label>
                 <input
                   maxLength={120}
                   id="theme-name"
@@ -1799,7 +2300,7 @@ export function App() {
               </div>
               <div className="mt-3">
                 <label htmlFor="credit-line" className="text-sm text-[var(--dim)]">
-                  Credit line — if this builds on someone's template, name them (Janitor requires permission + credit; the style can't carry it in a comment, so put the credit in your bio text above)
+                  {isChub ? "Credit line — if this builds on someone's template, name them (put the credit in your bio text above; the one-line style block can't carry it)" : "Credit line — if this builds on someone's template, name them (Janitor requires permission + credit; the style can't carry it in a comment, so put the credit in your bio text above)"}
                 </label>
                 <input
                   id="credit-line"
@@ -1812,6 +2313,17 @@ export function App() {
               </div>
 
               <h3 className="mt-5 text-[15px] font-semibold">Downloads & other formats</h3>
+              <p className="mt-2 text-sm font-semibold">
+                Paste-ready copies (with the <code>&lt;style&gt;</code> wrapper)
+              </p>
+              <div className="mt-2">{pasteReadyCopyButtons("downloads")}</div>
+              <p className="mt-3 text-sm text-[var(--warn)]">
+                ⚠ Raw CSS below is the stylesheet <em>without</em> its <code>&lt;style&gt;</code> wrapper —
+                advanced use only (inspecting or reusing the rules elsewhere). Pasting raw CSS into{" "}
+                {isChub ? "your Chub bio" : "Janitor About Me"} prints it as plain text on your profile.
+                To paste into {isChub ? "your bio" : "About Me"}, use{" "}
+                <strong>Copy bio + style</strong> or <strong>Copy style only</strong> just above.
+              </p>
               <div className="mt-2 flex flex-wrap">
                 <button
                   type="button"
@@ -1832,10 +2344,19 @@ export function App() {
                 <button
                   type="button"
                   disabled={exportBlocked}
-                  onClick={() => copyText(css, "Raw CSS")}
+                  onClick={() => {
+                    setExportFormat("raw");
+                    copyText(
+                      css,
+                      "Raw CSS",
+                      isChub
+                        ? "⚠ Raw CSS copied — advanced, not paste-ready: it has no <style> wrapper, so pasting it into your Chub bio prints it as text. For your bio use Copy bio + style or Copy style only just above in Downloads & other formats; for your own view use the User Theme .css below."
+                        : "⚠ Raw CSS copied — advanced, not paste-ready: it has no <style> wrapper, so pasting it into Janitor About Me prints it as plain text. To paste into Janitor, use Copy bio + style or Copy style only just above in Downloads & other formats.",
+                    );
+                  }}
                   className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
                 >
-                  {copied === "Raw CSS" ? "Copied ✓" : "Copy raw CSS"}
+                  {copied === "Raw CSS" ? "Copied ✓" : "Copy raw CSS (advanced — not paste-ready)"}
                 </button>
                 <button
                   type="button"
@@ -1843,13 +2364,13 @@ export function App() {
                   onClick={downloadCss}
                   className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
                 >
-                  Download raw .css
+                  Download raw .css (advanced — not paste-ready)
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     copyText(
-                      JSON.stringify({ config, preview }, null, 2),
+                      JSON.stringify({ platform, config, preview }, null, 2),
                       "Design bundle",
                     )
                   }
@@ -1861,17 +2382,120 @@ export function App() {
                   type="button"
                   onClick={() =>
                     downloadText(
-                      JSON.stringify({ config, preview }, null, 2),
-                      `${themeSlug}-design-bundle.json`,
+                      JSON.stringify({ platform, config, preview }, null, 2),
+                      `${themeSlug}-${platform}-design-bundle.json`,
                       "application/json",
                       "Design bundle",
                     )
                   }
-                  className="mb-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                  className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
                 >
                   Download design bundle (JSON)
                 </button>
               </div>
+              {isChub && (
+                <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                  <h3 className="text-sm font-semibold">Chub User Theme (your own view only)</h3>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    In Chub: profile → <strong className="text-[var(--text)]">Edit Theme</strong> →
+                    turn on <strong className="text-[var(--text)]">Custom CSS Enabled</strong> (and{" "}
+                    <strong className="text-[var(--text)]">Show Background Image</strong> if you use
+                    one), then <strong className="text-[var(--text)]">Upload Custom CSS</strong> with
+                    this plain .css file — no <code>&lt;style&gt;</code> tags in it. It themes your
+                    chat and site view (font size, line height, card font size, and in-chat avatar
+                    size stay as panel settings); <strong className="text-[var(--text)]">profile
+                    visitors never see it</strong>. For visitor-visible styling use bio + style above.
+                    Theme Presets in that panel are Chub's own; this file doesn't change them.
+                  </p>
+                  <div className="mt-2 flex flex-wrap">
+                    <button
+                      type="button"
+                      disabled={exportBlocked}
+                      onClick={downloadThemeCss}
+                      className="mb-2 mr-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] disabled:opacity-40"
+                    >
+                      Download User Theme .css
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportBlocked}
+                      onClick={() => { setExportFormat("theme"); copyText(themeCss, "User Theme CSS"); }}
+                      className="mb-2 mr-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 disabled:opacity-40"
+                    >
+                      {copied === "User Theme CSS" ? "Copied ✓" : "Copy User Theme CSS"}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    Suggested panel colors to match this theme (type them into Edit Theme):
+                  </p>
+                  <ul className="mt-1 grid grid-cols-1 gap-x-4 text-sm text-[var(--dim)] sm:grid-cols-2">
+                    {themePanelValues.map(([label, value]) => (
+                      <li key={label} className="flex items-center justify-between py-0.5">
+                        <span>{label}</span>
+                        <span className="flex items-center font-mono text-xs">
+                          <span
+                            aria-hidden
+                            className="mr-1.5 inline-block h-3.5 w-3.5 rounded border border-[var(--border)]"
+                            style={{ background: value.split(",")[0] }}
+                          />
+                          {value}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        themePanelValues.map(([label, value]) => `${label}: ${value}`).join("\n"),
+                        "Panel colors",
+                      )
+                    }
+                    className="mt-2 rounded-lg border border-[var(--border)] px-3 py-2 text-sm"
+                  >
+                    {copied === "Panel colors" ? "Copied ✓" : "Copy panel colors"}
+                  </button>
+                </div>
+              )}
+              {isChub && (
+                <details className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                  <summary className="cursor-pointer text-sm font-semibold">How pasting into Chub works (read once)</summary>
+                  <div className="mt-2 space-y-3 text-sm text-[var(--dim)]">
+                    <p>
+                      <strong className="text-[var(--text)]">Visitor-visible profile — bio + style.</strong>{" "}
+                      Paste into your profile bio/description in profile settings.{" "}
+                      <strong className="text-[var(--text)]">Copy bio + style</strong> replaces the whole
+                      bio (your words ride along inside a <code>praesidium-bio</code> panel div, with the
+                      one-line <code>&lt;style&gt;</code> block after it).{" "}
+                      <strong className="text-[var(--text)]">Copy style only</strong> replaces just the old{" "}
+                      <code>&lt;style&gt;…&lt;/style&gt;</code> block inside the bio — keep the panel div
+                      and your words above it. Keep the style block on one line exactly as copied; the
+                      community guide warns multi-line styles get dropped or printed.
+                    </p>
+                    <p>
+                      Use <strong className="text-[var(--text)]">chub.ai</strong>, not characterhub.org —
+                      the deprecated UI prints the style block as visible text (verified 2026-12-28).
+                      Selectors are Chub's Ant Design classes (<code>.ant-card</code>,{" "}
+                      <code>.ant-tag</code>, <code>.quote-color</code>…), verified against live profiles;
+                      they can break when Chub rearranges its page. Follow and Block this user share one
+                      class, so both wear the button theme and neither is ever hidden or relabeled; the
+                      🔥 NSFW tag stays readable. Object card designs (book, polaroid, tarot…) simplify
+                      to their colors on Chub cards, and display fonts render only where Chub or the
+                      visitor's device provides them.
+                    </p>
+                    <p className="text-[var(--warn)]">
+                      ⚠ Still unverified: Chub's bio length limit isn't publicly documented, and
+                      the first live paste (2026-12-29) showed the style block lands but an HTML
+                      bio copied from Janitor prints as escaped plain text — the bio field above
+                      warns and offers conversion when it spots HTML. After pasting, reload your
+                      profile signed-out (or in a private window) and confirm the theme applies, the bio
+                      words are intact, and Follow/Block are visible — then tell the editor's author what
+                      you saw.
+                    </p>
+                  </div>
+                </details>
+              )}
+              {!isChub && (
               <details className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
                 <summary className="cursor-pointer text-sm font-semibold">How pasting into Janitor works (read once)</summary>
                 <h3 className="text-sm font-semibold">Where this goes on Janitor</h3>
@@ -1880,7 +2504,7 @@ export function App() {
                   <strong className="text-[var(--text)]">
                     inside About Me as a <code>&lt;style&gt;</code> block, after your bio text
                   </strong>
-                  . There are two copies below, and they replace different things —
+                  . There are two paste-ready copies, and they replace different things —
                   pick the one that matches what you're about to select on Janitor.
                   Go to <strong className="text-[var(--text)]">Profile Settings → About me</strong>{" "}
                   (the verified route — the <code>&lt;style&gt;</code> block survives saving there).
@@ -1906,24 +2530,27 @@ export function App() {
                   <div>
                     <p>
                       <strong className="text-[var(--text)]">Replacing the whole About Me — Copy bio + style.</strong>{" "}
-                      This is your bio text from the field below (as HTML paragraphs)
-                      with the style block right after it, in one paste. Select all
+                      This is your bio text from the field above as plain text
+                      (line breaks kept, no paragraph-tag wrapper — Janitor dropped the style
+                      after paragraph tags) immediately followed by the style block
+                      on the same line, in one paste. Select all
                       in About Me and paste over it; the bio comes with it, so nothing
-                      is eaten. Only use it once the bio field below holds the words
+                      is eaten. Only use it once the bio field above holds the words
                       you actually want on your profile.
                     </p>
                   </div>
                   <p>
                     Either way:{" "}
                     <strong className="text-[var(--text)]">
-                      paste exactly as copied — don't add a blank line before, inside,
-                      or after the style block, and don't reformat it
+                      paste exactly as copied — don't add a blank line or newline
+                      before, inside, or after the style block (the tags hug the
+                      CSS on purpose), and don't reformat it
                     </strong>{" "}
                     — Janitor reads About Me as Markdown and cuts the stylesheet at blank
-                    lines, indented lines, comments, and <code>*</code>/<code>/</code>/<code>~</code>{" "}
+                    lines, indented lines, comments, and <code>*</code>/<code>/</code>/<code>~</code>/<code>+</code>{" "}
                     characters, printing the rest as plain text in your bio. Both exports
                     are already shaped to avoid all of that (one rule per line, no
-                    comments, bio paragraphs with no blank lines between them). Then
+                    comments, plain bio text, no blank lines anywhere). Then
                     Save Changes and reload your profile to see it.
                   </p>
                 </div>
@@ -1932,39 +2559,50 @@ export function App() {
                   it strips <code>&lt;style&gt;</code> blocks on save, so the theme silently
                   never applies. Because comments cut Janitor's stylesheet, the style
                   carries no theme name or credit line — if a credit matters, put it in
-                  your bio text below and it rides along with Copy bio + style.
+                  your bio text above and it rides along with Copy bio + style.
                 </p>
                 <p className="mt-2 text-sm text-[var(--dim)]">
-                  Raw CSS (no <code>&lt;style&gt;</code> tags) is still available below if you
-                  want the stylesheet on its own. Selectors are stable{" "}
+                  Raw CSS (no <code>&lt;style&gt;</code> tags) is still available below for
+                  advanced use if you want the stylesheet on its own — but never paste it into
+                  About Me: without the wrapper Janitor prints it as plain bio text. Selectors are stable{" "}
                   <code>.pp-*</code> / <code>.profile-*</code> labels (the JAI Page Breakdown by
                   Puppy / PuppyWasTaken) — they can still break if Janitor rearranges its page, but
                   hashed <code>.css-*</code> classes break far more often, so none are used.
                 </p>
               </details>
+              )}
 
-              <div className="mt-4 flex items-center justify-between">
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <label htmlFor="export-css" className="text-sm text-[var(--dim)]">
                   {exportFormat === "bioStyle"
-                    ? `Ready to paste — bio + style, whole About me (${bioStyleBlock.split("\n").length - 1} lines)`
+                    ? `Ready to paste — bio + style, whole ${isChub ? "Chub bio" : "About me"} (${bioStyleBlock.length.toLocaleString()} characters)`
                     : exportFormat === "style"
-                      ? `Ready to paste — style only, over the old style block (${styleBlock.split("\n").length - 1} lines)`
-                      : `Raw CSS (${css.split("\n").length - 1} lines)`}
+                      ? `Ready to paste — style only, over the old style block (${styleBlock.length.toLocaleString()} characters)`
+                      : exportFormat === "theme" && isChub
+                        ? `Chub User Theme .css file — own view only (${themeCss.length.toLocaleString()} characters)`
+                        : `Raw CSS — advanced, NOT paste-ready: no <style> wrapper, pasting into ${isChub ? "your bio" : "About Me"} prints it (${css.length.toLocaleString()} characters)`}
                 </label>
-                <span className="flex flex-wrap" role="group" aria-label="Export format shown">
+                <span className="flex flex-wrap gap-1" role="group" aria-label="Export format shown">
                   {(
-                    [
-                      ["bioStyle", "Bio + style"],
-                      ["style", "Style only"],
-                      ["raw", "Raw CSS"],
-                    ] as const
+                    (isChub
+                      ? [
+                          ["bioStyle", "Bio + style"],
+                          ["style", "Style only"],
+                          ["raw", "Raw CSS (advanced)"],
+                          ["theme", "User Theme .css"],
+                        ]
+                      : [
+                          ["bioStyle", "Bio + style"],
+                          ["style", "Style only"],
+                          ["raw", "Raw CSS (advanced)"],
+                        ]) as Array<["bioStyle" | "style" | "raw" | "theme", string]>
                   ).map(([format, label]) => (
                     <button
                       key={format}
                       type="button"
                       aria-pressed={exportFormat === format}
                       onClick={() => setExportFormat(format)}
-                      className={`ml-1 rounded-lg px-3 py-1.5 text-sm ${
+                      className={`rounded-lg px-3 py-1.5 text-sm ${
                         exportFormat === format
                           ? "border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)]"
                           : "text-[var(--dim)]"
@@ -1975,6 +2613,10 @@ export function App() {
                   ))}
                 </span>
               </div>
+              <p className="mt-3 text-sm font-semibold">
+                Paste-ready copies (with the <code>&lt;style&gt;</code> wrapper)
+              </p>
+              <div className="mt-2">{pasteReadyCopyButtons("textarea")}</div>
               <textarea
                 id="export-css"
                 readOnly
@@ -1983,7 +2625,9 @@ export function App() {
                     ? bioStyleBlock
                     : exportFormat === "style"
                       ? styleBlock
-                      : css
+                      : exportFormat === "theme" && isChub
+                        ? themeCss
+                        : css
                 }
                 rows={22}
                 className="mt-1 w-full px-3 py-2 font-mono text-xs leading-relaxed"
@@ -2014,17 +2658,20 @@ export function App() {
             </div>
           ) : (
             <div className="py-3">
-              <h2 className="text-lg font-semibold">Saved designs</h2>
+              <h2 className="text-lg font-semibold">Saved designs — {isChub ? "Chub" : "Janitor"}</h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Saved designs are kept separately per platform; switch platform in the
+                header to see the other library. Presets and My presets are shared.
+              </p>
               {!canSave && (
                 <p className="mt-2 rounded-lg bg-[var(--surface)] px-3 py-2 text-sm text-[var(--warn)]">
-                  This browser is blocking local storage, so designs can't be saved
-                  here. Your work stays in this tab — copy bio + style or a design
-                  bundle from Export to keep it.
+                  Browser storage is unavailable here, so designs can't be saved. Your work
+                  stays in this tab — copy bio + style or a design bundle from Export to keep it.
                 </p>
               )}
               {canSave && (
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  Saved in this browser only — no account, nothing uploaded.
+                  Saved in this browser only.
                   {placeSavedAt &&
                     ` Your place and draft last saved ${new Date(placeSavedAt).toLocaleString()}.`}
                 </p>
@@ -2046,7 +2693,7 @@ export function App() {
                     saveDesign.mutate({
                       id: currentDesignId ?? undefined,
                       name: (saveName || config.name || "Untitled theme").trim(),
-                      payload: JSON.stringify({ config, preview }),
+                      payload: JSON.stringify({ platform, config, preview }),
                     })
                   }
                   className="rounded-lg bg-[var(--accent)] px-4 py-2.5 font-semibold text-[var(--on-accent)] disabled:opacity-40"
@@ -2067,7 +2714,17 @@ export function App() {
                 </button>
               )}
               <ul className="mt-4 space-y-2">
-                {(designsQuery.data?.designs ?? []).map((d) => (
+                {(designsQuery.data?.designs ?? [])
+                  .filter((d) => {
+                    try {
+                      const parsed = JSON.parse(d.payload) as Record<string, unknown>;
+                      // Designs saved before Chub mode have no platform: Janitor's.
+                      return (parsed.platform === "chub" ? "chub" : "janitor") === platform;
+                    } catch {
+                      return platform === "janitor";
+                    }
+                  })
+                  .map((d) => (
                   <li
                     key={d.id}
                     className="flex items-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5"
@@ -2101,13 +2758,20 @@ export function App() {
                   </li>
                 ))}
               </ul>
-              {designsQuery.data && designsQuery.data.designs.length === 0 && (
-                <p className="mt-3 text-sm text-[var(--dim)]">
-                  No saved designs yet. Name this theme above and save it — it stays
-                  in this browser.
-                </p>
-              )}
-
+              {designsQuery.data &&
+                designsQuery.data.designs.every((d) => {
+                  try {
+                    const parsed = JSON.parse(d.payload) as Record<string, unknown>;
+                    return (parsed.platform === "chub" ? "chub" : "janitor") !== platform;
+                  } catch {
+                    return platform !== "janitor";
+                  }
+                }) && (
+                  <p className="mt-3 text-sm text-[var(--dim)]">
+                    No saved {isChub ? "Chub" : "Janitor"} designs yet. Name this theme above
+                    and save it — it stays in this browser.
+                  </p>
+                )}
               <h3 className="mt-8 text-[15px] font-semibold">Backup &amp; move browsers</h3>
               <p className="mt-1 text-sm text-[var(--dim)]">
                 Everything here lives in this browser's local storage — clearing site
@@ -2201,29 +2865,28 @@ export function App() {
               {phone ? "360px — mobile rules applied." : "Styled by the exact CSS Export produces."}
             </span>
           </div>
-          <MockProfile config={config} preview={preview} phone={phone} />
+          {isChub ? (
+            <MockChub config={config} preview={preview} phone={phone} />
+          ) : (
+            <MockProfile config={config} preview={preview} phone={phone} />
+          )}
           <p className="px-1 py-2 text-xs text-[var(--dim)]">
-            Sample bots. Tap the follow button to preview its following state.
-            Options (block/report), header, notifications, and the mobile bottom
-            nav are restyled only — never hidden, moved, or relabeled.
+            {isChub
+              ? "Sample cards. Follow and Block this user share one class on Chub — both are restyled, never hidden, moved, or relabeled; navigation, tabs, and the 🔥 NSFW tag stay visible too."
+              : "Sample bots. Tap the follow button to preview its following state. Options (block/report), header, notifications, and the mobile bottom nav are restyled only — never hidden, moved, or relabeled."}
           </p>
         </div>
       </main>
 
-      <footer className="border-t border-[var(--border)]">
+      <footer className="border-t border-[var(--border)] pb-safe">
         <div className="mx-auto max-w-[1500px] px-3 py-4 text-sm text-[var(--dim)]">
           <p>
-            Praesidium Janitor Profile Editor by Sana Praesidium — the Vintermyr Winter
-            preset, and the project that spawned these editors, is where it started.
-            Not affiliated with JanitorAI. Your designs save in this browser only.
-            {KOFI_URL && (
-              <>
-                {" "}
-                <a href={KOFI_URL} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
-                  Support on Ko-fi
-                </a>
-              </>
-            )}
+            Praesidium Profile Editor (Janitor + Chub) by Sana Praesidium — the Vintermyr
+            Winter preset, and the project that spawned these editors, is where it started.
+            Not affiliated with JanitorAI or Chub.{" "}
+            <a href={KOFI_URL} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
+              Support on Ko-fi
+            </a>
           </p>
           <details className="mt-2">
             <summary className="cursor-pointer font-semibold text-[var(--text)]">Credits &amp; terms</summary>
@@ -2258,15 +2921,27 @@ export function App() {
                 mock renders the way visitors will see it. Exports never import fonts; they only
                 name families Janitor already has.
               </li>
-              <li>Sana Praesidium — the editor and its presets.</li>
+              <li>
+                Kazra —{" "}
+                <a href="https://kkazra.github.io/CSS-Profile-Customization-Help-CHUB.AI/" target="_blank" rel="noreferrer" className="underline">CSS Profile Customization Help for Chub.AI</a>{" "}
+                (checked 2025-09-26), the community selector guide Chub mode's selectors were
+                verified against live chub.ai profiles. Inspiration only; no code copied.
+              </li>
+              <li>
+                Sana Praesidium — the editor and its presets.{" "}
+                <a href={KOFI_URL} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
+                  Support on Ko-fi
+                </a>
+              </li>
             </ul>
             <p className="mt-2">
               Terms: the code is MIT-licensed. Presets are free to use on your profile with
               credit to Sana Praesidium; please don't resell presets or claim them as your own.
               Commissions made with this tool are fine. If a design builds on someone else's
               template, Janitor requires their permission and credit — the Export tab has a
-              credit-line field for that. Follow-button relabeling only; this editor never
-              hides, moves, or relabels block, report, options, or navigation.
+              credit-line field for that. Follow-button relabeling is Janitor-only (on Chub it
+              would rename Block too); this editor never hides, moves, or relabels block,
+              report, options, or navigation on either site.
             </p>
           </details>
         </div>
@@ -2750,6 +3425,7 @@ function PresetWizard({
   config,
   preview,
   phone,
+  platform,
   customPresets,
   editingId,
   presetAtmosphere,
@@ -2762,6 +3438,7 @@ function PresetWizard({
   config: ProfileConfig;
   preview: PreviewContent;
   phone: boolean;
+  platform: Platform;
   customPresets: CustomPreset[];
   editingId: number | null;
   presetAtmosphere: Record<string, boolean>;
@@ -2820,12 +3497,16 @@ function PresetWizard({
     () => ({ ...draft, credit: config.credit, customCss: config.customCss }),
     [draft, config.credit, config.customCss],
   );
+  const isChub = platform === "chub";
   const styleLength = useMemo(
-    () => exportStyleBlock(previewConfig).length,
-    [previewConfig],
+    () =>
+      isChub
+        ? exportChubStyleBlock(previewConfig).length
+        : exportStyleBlock(previewConfig).length,
+    [previewConfig, isChub],
   );
   const bioLength = preview.bio.length;
-  const overBudget = styleLength > 68_000;
+  const overBudget = !isChub && styleLength > 68_000;
   const followIssues = followLabelIssues(draft);
   const followBlocked = followIssues.some((issue) => issue.level === "error");
 
@@ -2919,6 +3600,8 @@ function PresetWizard({
       preset.name.toLowerCase() === trimmedSaveName.toLowerCase(),
   );
   const nameClash = trimmedSaveName !== "" && (builtInClash || Boolean(customClash));
+  // "… custom" suggestion, trimmed to fit the 120-character name cap.
+  const customSaveName = `${trimmedSaveName.slice(0, 113).trim()} custom`;
   const applyName = trimmedSaveName || draft.name || baseName || "Wizard mix";
 
   const finishApplyOnly = () => {
@@ -3017,18 +3700,29 @@ function PresetWizard({
         className="mt-1 max-h-[300px] overflow-y-auto rounded-xl sm:max-h-[360px]"
         aria-label="Wizard live preview"
       >
-        <MockProfile
-          config={previewConfig}
-          preview={preview}
-          phone={phone || narrowWindow}
-          scopeClass="mock-profile-wizard"
-        />
+        {isChub ? (
+          <MockChub
+            config={previewConfig}
+            preview={preview}
+            phone={phone || narrowWindow}
+            scopeClass="mock-chub-wizard"
+          />
+        ) : (
+          <MockProfile
+            config={previewConfig}
+            preview={preview}
+            phone={phone || narrowWindow}
+            scopeClass="mock-profile-wizard"
+          />
+        )}
       </div>
-      <div className="pt-2" role="status" aria-label="About Me character budget">
+      <div className="pt-2" role="status" aria-label={isChub ? "Chub export character count" : "About Me character budget"}>
         <div className="flex flex-wrap justify-between text-xs text-[var(--dim)]">
           <span>
             Style block {styleLength.toLocaleString()} chars · bio {bioLength.toLocaleString()} ·{" "}
-            {(styleLength + bioLength).toLocaleString()} of ~70,000 About Me budget
+            {isChub
+              ? `${(styleLength + bioLength).toLocaleString()} characters (Chub's bio limit isn't publicly documented)`
+              : `${(styleLength + bioLength).toLocaleString()} of ~70,000 About Me budget`}
           </span>
           {overBudget && (
             <span className="font-semibold text-[var(--warn)]">
@@ -3042,7 +3736,7 @@ function PresetWizard({
         >
           <div
             className={`h-full rounded-full ${overBudget ? "bg-[var(--warn)]" : "bg-[var(--accent)]"}`}
-            style={{ width: `${Math.min(100, ((styleLength + bioLength) / 70_000) * 100)}%` }}
+            style={{ width: `${isChub ? 100 : Math.min(100, ((styleLength + bioLength) / 70_000) * 100)}%` }}
           />
         </div>
       </div>
@@ -3268,11 +3962,20 @@ function PresetWizard({
         {step === 4 && (
           <div>
             <h4 className="pb-1 text-sm font-semibold">5. Follow label — optional</h4>
-            <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
-              Starts from the base theme's label. Relabeling is visual only —
-              screen readers still announce “Follow” / “Following”, and
-              block/report wording is refused.
-            </p>
+            {isChub ? (
+              <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+                Janitor-only: on Chub, Follow and Block this user share one
+                button class, so a label here would rename Block too. Chub
+                keeps its own wording; the label below still applies when
+                you switch back to Janitor.
+              </p>
+            ) : (
+              <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+                Starts from the base theme's label. Relabeling is visual only —
+                screen readers still announce “Follow” / “Following”, and
+                block/report wording is refused.
+              </p>
+            )}
             <Toggle
               label="Keep Janitor's Follow / Following"
               value={keepJanitorLabels}
@@ -3342,8 +4045,9 @@ function PresetWizard({
                 </span>
               </li>
               <li>
-                Follow reads “
-                {cleanFollowLabel(draft.buttons.followLabel) || "Follow"}”
+                {isChub
+                  ? "Follow / Block keep Chub's wording (shared button class)"
+                  : `Follow reads “${cleanFollowLabel(draft.buttons.followLabel) || "Follow"}”`}
               </li>
             </ul>
             <p className="pt-2 text-xs leading-relaxed text-[var(--dim)]">
@@ -3390,12 +4094,12 @@ function PresetWizard({
                   <button
                     type="button"
                     onClick={() => {
-                      setSaveName(`${trimmedSaveName} custom`);
+                      setSaveName(customSaveName);
                       setReplaceId(null);
                     }}
                     className="mb-1 mr-2 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm"
                   >
-                    Save as “{trimmedSaveName} custom”
+                    Save as “{customSaveName}”
                   </button>
                   {customClash && (
                     <button
@@ -3421,8 +4125,8 @@ function PresetWizard({
             )}
             {!canSave && (
               <p className="pt-1 text-xs text-[var(--warn)]">
-                This view isn't signed in, so the combo can't be saved to My
-                presets here — Apply still works, and Export can copy it.
+                Browser storage is unavailable here, so the combo can't be
+                saved to My presets — Apply still works, and Export can copy it.
               </p>
             )}
             {followBlocked && (
@@ -3538,6 +4242,7 @@ function DesignPanel({
   setUi: (fn: (u: UiState) => UiState) => void;
   toggleFavoritePreset: (name: string) => void;
 }) {
+  const isChub = ui.platform === "chub";
   const jumpTo = (title: string) => {
     if (!title) return;
     setUi((u) => ({
@@ -3591,6 +4296,15 @@ function DesignPanel({
           Expand all
         </button>
       </div>
+      {isChub && (
+        <p className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--dim)]">
+          <strong className="text-[var(--text)]">Chub mode.</strong> Same presets, wizard, and
+          controls — rendered to Chub's selectors. Object card designs simplify to their colors
+          on Chub cards, follow labels don't export (Follow/Block share a class), and
+          Header/Footer/Tabs colors feed the User Theme panel values instead of the profile.
+          Atmosphere (snow, sparkles, embers, petals, rain, fireflies, dust) ports as-is.
+        </p>
+      )}
       <GroupHeading>Start</GroupHeading>
       <Section {...sectionProps("Presets")} hint="Complete looks, organized by category — or build your own">
         {wizard ? (
@@ -3599,6 +4313,7 @@ function DesignPanel({
             config={c}
             preview={preview}
             phone={ui.previewWidth === "phone" || ui.splitView}
+            platform={ui.platform}
             customPresets={customPresets}
             editingId={wizard.editingId}
             presetAtmosphere={ui.presetAtmosphere}
@@ -3626,7 +4341,7 @@ function DesignPanel({
       </Section>
 
       <GroupHeading>Page frame</GroupHeading>
-      <Section {...sectionProps("Page background")} hint="body and .pp-page-background">
+      <Section {...sectionProps("Page background")} hint={isChub ? "body background (particles keep body::before/after)" : "body and .pp-page-background"}>
         <Select label="Background type" value={c.page.bgType}
           options={[["solid", "Solid"], ["gradient", "Gradient"], ["pattern", "Pattern over gradient"]]}
           onChange={(v) => set("page", { bgType: v })} />
@@ -3722,7 +4437,7 @@ function DesignPanel({
         </p>
       </Section>
 
-      <Section {...sectionProps("Header")} hint=".pp-top-bar + mobile bottom nav (.pp-mnb-*) — navigation, restyled only">
+      <Section {...sectionProps("Header")} hint={isChub ? "Janitor header; on Chub these colors feed Menu/Sub Menu panel values" : ".pp-top-bar + mobile bottom nav (.pp-mnb-*) — navigation, restyled only"}>
         <Select label="Header chrome" value={c.header.chrome}
           options={[["none", "None"], ["window", "Retro window (bevels + taskbar footer)"], ["neon", "Neon tube line"], ["marquee", "Marquee bulbs"], ["tent", "Tent stripes"], ["frost", "Snow line"], ["wood", "Wood planks"], ["frosting", "Frosting scallops"]]}
           onChange={(v) => set("header", { chrome: v })} />
@@ -3747,7 +4462,7 @@ function DesignPanel({
       </Section>
 
       <GroupHeading>Profile header</GroupHeading>
-      <Section {...sectionProps("Profile box")} hint=".pp-uc-background">
+      <Section {...sectionProps("Profile box")} hint={isChub ? "Profile column surfaces; shadow also under avatar/bio" : ".pp-uc-background"}>
         <Select label="Panel surface" value={c.box.surface} options={SURFACE_OPTIONS}
           onChange={(v) => set("box", { surface: v })} />
         <Select label="Ambient animation" value={c.box.ambient}
@@ -3778,7 +4493,7 @@ function DesignPanel({
         </p>
       </Section>
 
-      <Section {...sectionProps("Avatar")} hint=".pp-uc-avatar frame">
+      <Section {...sectionProps("Avatar")} hint={isChub ? ".ant-avatar frame (Chub caps size ~115px)" : ".pp-uc-avatar frame"}>
         <Select label="Shape" value={c.avatar.shape}
           options={[["circle", "Circle"], ["oval", "Oval portrait"], ["rounded", "Rounded square"], ["square", "Square"], ["arch", "Arch"]]}
           onChange={(v) => set("avatar", { shape: v })} />
@@ -3800,7 +4515,7 @@ function DesignPanel({
         )}
       </Section>
 
-      <Section {...sectionProps("Username")} hint=".pp-uc-title">
+      <Section {...sectionProps("Username")} hint={isChub ? "h5 username heading" : ".pp-uc-title"}>
         <FontSelect label="Font" value={c.username.font} onChange={(v) => set("username", { font: v })} />
         <Slider label="Size" value={c.username.size} min={18} max={56} unit="px"
           onChange={(v) => set("username", { size: v })} />
@@ -3858,7 +4573,7 @@ function DesignPanel({
         )}
       </Section>
 
-      <Section {...sectionProps("Stats")} hint="Followers and member-since — restyled, never hidden">
+      <Section {...sectionProps("Stats")} hint={isChub ? "Followers/following counts (.mr-4) — restyled, never hidden" : "Followers and member-since — restyled, never hidden"}>
         <FontSelect label="Font" value={c.stats.font} onChange={(v) => set("stats", { font: v })} />
         <Slider label="Size" value={c.stats.size} min={11} max={22} unit="px"
           onChange={(v) => set("stats", { size: v })} />
@@ -3868,7 +4583,7 @@ function DesignPanel({
       </Section>
 
       <GroupHeading>Bio & follow button</GroupHeading>
-      <Section {...sectionProps("Bio panel")} hint=".pp-uc-about-me">
+      <Section {...sectionProps("Bio panel")} hint={isChub ? "Your bio panel (.praesidium-bio wrapper in the export)" : ".pp-uc-about-me"}>
         <Select label="Panel surface" value={c.bio.surface} options={SURFACE_OPTIONS}
           onChange={(v) => set("bio", { surface: v })} />
         <ColorField label="Background" value={c.bio.bg} onChange={(v) => set("bio", { bg: v })} />
@@ -3907,7 +4622,7 @@ function DesignPanel({
         </p>
       </Section>
 
-      <Section {...sectionProps("Follow & options")} hint="Follow may be relabeled; block/report stay locked">
+      <Section {...sectionProps("Follow & options")} hint={isChub ? "Follow + Block share one class: restyled together, never relabeled" : "Follow may be relabeled; block/report stay locked"}>
         <Row label="Follow label">
           <input
             type="text"
@@ -3942,10 +4657,9 @@ function DesignPanel({
           </div>
         )}
         <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
-          Leave a label blank to keep Janitor's word for that state. Relabeling is
-          visual only — screen readers still announce “Follow” / “Following”, so
-          pick words that still read as following someone. Tap the mock follow
-          button to preview both states.
+          {isChub
+            ? "Labels are Janitor-only — on Chub, Follow and Block this user share one button class, so relabeling would rename Block too. The colors below style both buttons together."
+            : "Leave a label blank to keep Janitor's word for that state. Relabeling is visual only — screen readers still announce “Follow” / “Following”, so pick words that still read as following someone. Tap the mock follow button to preview both states."}
         </p>
         <ColorField label="Follow background 1" value={c.buttons.followBg1} onChange={(v) => set("buttons", { followBg1: v })} />
         <ColorField label="Follow background 2" value={c.buttons.followBg2} onChange={(v) => set("buttons", { followBg2: v })} />
@@ -3972,15 +4686,14 @@ function DesignPanel({
         <ColorField label="Options dots" value={c.buttons.optionsText} onChange={(v) => set("buttons", { optionsText: v })} />
         <ColorField label="Options border" value={c.buttons.optionsBorder} onChange={(v) => set("buttons", { optionsBorder: v })} />
         <p className="pt-1 text-xs text-[var(--dim)]">
-          Block and report live behind the options (•••) button. There's no control
-          here to hide, move, or relabel options, block, or report — that's
-          Janitor's malicious-CSS ban, and the custom CSS checker blocks it too.
-          The follow label also can't impersonate block/report wording.
+          {isChub
+            ? "Block this user sits under your bio and shares the Follow button's class. There's no control here to hide, move, or relabel Follow, Block, navigation, tabs, or the 🔥 NSFW tag — the Chub custom CSS checker blocks it too."
+            : "Block and report live behind the options (•••) button. There's no control here to hide, move, or relabel options, block, or report — that's Janitor's malicious-CSS ban, and the custom CSS checker blocks it too. The follow label also can't impersonate block/report wording."}
         </p>
       </Section>
 
       <GroupHeading>Characters</GroupHeading>
-      <Section {...sectionProps("Tabs & character controls")} hint=".pp-tabs-button, search, filters, count badge">
+      <Section {...sectionProps("Tabs & character controls")} hint={isChub ? "Janitor tabs/controls; Chub tabs stay Chub-styled" : ".pp-tabs-button, search, filters, count badge"}>
         <ColorField label="Tab background" value={c.tabs.bg} onChange={(v) => set("tabs", { bg: v })} />
         <ColorField label="Tab text" value={c.tabs.textColor} onChange={(v) => set("tabs", { textColor: v })} />
         <ColorField label="Selected tab" value={c.tabs.selectedBg} onChange={(v) => set("tabs", { selectedBg: v })} />
@@ -4006,7 +4719,7 @@ function DesignPanel({
           onChange={(v) => set("controls", { radius: v })} />
       </Section>
 
-      <Section {...sectionProps("Bot cards")} hint="The character cards — design, movement, colors, text">
+      <Section {...sectionProps("Bot cards")} hint={isChub ? "Chub cards (.ant-card): colors/tagline/tags/ribbon; objects simplify" : "The character cards — design, movement, colors, text"}>
         <Subhead>Design & movement</Subhead>
         <Select label="Card style" value={c.cards.style}
           options={CARD_STYLE_OPTIONS}
@@ -4315,6 +5028,11 @@ function DesignPanel({
             onChange={(e) => setPreview((p) => ({ ...p, followers: e.target.value }))}
             className="w-44 px-2 py-1.5 text-sm" />
         </Row>
+        <Row label="Following (Chub mock)">
+          <input type="text" aria-label="Preview following count" value={preview.following}
+            onChange={(e) => setPreview((p) => ({ ...p, following: e.target.value }))}
+            className="w-44 px-2 py-1.5 text-sm" />
+        </Row>
         <Row label="Member since">
           <input type="text" aria-label="Preview member since" value={preview.memberSince}
             onChange={(e) => setPreview((p) => ({ ...p, memberSince: e.target.value }))}
@@ -4332,38 +5050,50 @@ function DesignPanel({
             className="w-44 px-2 py-1.5 text-sm" />
         </Row>
         <label htmlFor="preview-bio" className="mt-2 block text-sm text-[var(--dim)]">
-          Bio text — your real bio, saved in this browser; shown in the preview and
-          included in Export's Copy bio + style (same field as in Export)
+          Bio text — your real {isChub ? "Chub" : "Janitor"} bio (separate per platform),
+          saved in this browser; shown in the preview and included in Export's Copy
+          bio + style (same field as in Export)
         </label>
         <textarea id="preview-bio" value={preview.bio} rows={5}
           maxLength={BIO_MAX_LENGTH}
           onChange={(e) => setPreview((p) => ({ ...p, bio: e.target.value }))}
-          placeholder="Your about-me bio…"
+          placeholder={isChub ? "Your Chub bio…" : "Your about-me bio…"}
           className="mt-1 w-full px-3 py-2 text-sm" />
       </Section>
 
       <Section {...sectionProps("Custom CSS")} hint="Extra rules, checked before export">
-        <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
-          Appended to the export and applied to the mock. Blocked: anything Janitor
-          strips (variables, url(), gap, logical properties, mask-composite, scroll-*,
-          @container/@property, nesting, attr()) and anything that hides, moves, or
-          relabels options/block/report, header, notifications, tabs, or the mobile
-          bottom nav. Follow
-          relabels are allowed (generated content + hiding Janitor's word) as long
-          as the button stays visible and clickable.
-          Hashed <code>.css-*</code> selectors warn — they break when Janitor updates.
-          A <code>*</code>, <code>/</code>, or <code>~</code> anywhere in your rules is blocked: Janitor
-          cuts the About Me stylesheet there and prints the rest as bio text.
-          Comments, blank lines, and indentation are removed in the export for the
-          same reason.
-        </p>
+        {isChub ? (
+          <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+            Appended to the Chub export (collapsed to one line) and applied to the mock.
+            Chub allows far more CSS than Janitor — <code>url()</code>, variables, <code>gap</code>,{" "}
+            <code>*</code>/<code>/</code>/<code>~</code> all work. Blocked: anything that hides,
+            moves, or relabels Follow/Block (<code>.ant-btn-variant-outlined</code>), navigation,
+            tabs, or the 🔥 NSFW tag, plus script-ish values. Hashed <code>.css-*</code> selectors
+            warn. Custom CSS is kept separately per platform, like the rest of the draft.
+          </p>
+        ) : (
+          <p className="pb-2 text-xs leading-relaxed text-[var(--dim)]">
+            Appended to the export and applied to the mock. Blocked: anything Janitor
+            strips (variables, url(), gap, logical properties, mask-composite, scroll-*,
+            @container/@property, nesting, attr()) and anything that hides, moves, or
+            relabels options/block/report, header, notifications, tabs, or the mobile
+            bottom nav. Follow
+            relabels are allowed (generated content + hiding Janitor's word) as long
+            as the button stays visible and clickable.
+            Hashed <code>.css-*</code> selectors warn — they break when Janitor updates.
+            A <code>*</code>, <code>/</code>, <code>~</code>, or <code>+</code> anywhere in your rules is blocked: Janitor
+            cuts the About Me stylesheet there and prints the rest as bio text.
+            Comments, blank lines, and indentation are removed in the export for the
+            same reason.
+          </p>
+        )}
         <textarea
           aria-label="Custom CSS rules"
           value={c.customCss}
           onChange={(e) => setConfig((cfg) => ({ ...cfg, customCss: e.target.value }))}
           rows={8}
           spellCheck={false}
-          placeholder={".pp-cc-star-line {\n  opacity: 0.6;\n}"}
+          placeholder={isChub ? ".ant-tag {\n  letter-spacing: 1px;\n}" : ".pp-cc-star-line {\n  opacity: 0.6;\n}"}
           className="w-full px-3 py-2 font-mono text-xs leading-relaxed"
         />
       </Section>
