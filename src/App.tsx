@@ -2935,9 +2935,11 @@ export function App() {
               </li>
             </ul>
             <p className="mt-2">
-              Terms: the code is MIT-licensed. Presets are free to use on your profile with
-              credit to Sana Praesidium; please don't resell presets or claim them as your own.
-              Commissions made with this tool are fine. If a design builds on someone else's
+              Preset terms: presets are free to use on your own profiles, bios, and character
+              cards. Credit Sana Praesidium / Praesidium Profile Editor where the design
+              appears. Please don't resell the presets themselves, use them for paid
+              commissions, or claim them as your own work. The editor's code is MIT-licensed
+              (see the repository LICENSE). If a design builds on someone else's
               template, Janitor requires their permission and credit — the Export tab has a
               credit-line field for that. Follow-button relabeling is Janitor-only (on Chub it
               would rename Block too); this editor never hides, moves, or relabels block,

@@ -179,9 +179,10 @@ Support Sana Praesidium on [Ko-fi](https://ko-fi.com/sanaprae).
 
 - **Code:** MIT — see [LICENSE](LICENSE). Use it, modify it, sell it;
   keep the copyright notice.
-- **Presets:** free to use on your profile with credit to Sana
-  Praesidium. Please don't resell presets or claim them as your own.
-  Commissions made with this tool are fine.
+- **Presets:** free to use on your own profiles, bios, and character
+  cards. Credit Sana Praesidium / Praesidium Profile Editor where the
+  design appears. Please don't resell the presets themselves, use them
+  for paid commissions, or claim them as your own work.
 - If a design builds on someone else's template, Janitor requires their
   permission and credit — Export has a credit-line field for that; put
   the credit in your visible bio text, since comments cut Janitor's

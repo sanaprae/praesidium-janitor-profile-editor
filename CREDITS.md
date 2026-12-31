@@ -25,9 +25,10 @@
 ## Terms
 
 - Code is MIT-licensed (see [LICENSE](LICENSE)).
-- Presets are free to use on your profile with credit to Sana Praesidium;
-  please don't resell presets or claim them as your own. Commissions made
-  with this tool are fine.
+- Presets are free to use on your own profiles, bios, and character
+  cards. Credit Sana Praesidium / Praesidium Profile Editor where the
+  design appears. Please don't resell the presets themselves, use them
+  for paid commissions, or claim them as your own work.
 - Not affiliated with JanitorAI or Chub.
 - Follow-button relabeling is Janitor-only (on Chub it would rename
   Block too); this editor never hides, moves, or relabels block,
