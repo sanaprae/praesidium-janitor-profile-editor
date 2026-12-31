@@ -2617,6 +2617,13 @@ export function App() {
                 Paste-ready copies (with the <code>&lt;style&gt;</code> wrapper)
               </p>
               <div className="mt-2">{pasteReadyCopyButtons("textarea")}</div>
+              <div className="mt-3">
+                <AboutMeBudgetMeter
+                  styleLength={styleBlock.length}
+                  bioLength={Math.max(0, bioStyleBlock.length - styleBlock.length)}
+                  isChub={isChub}
+                />
+              </div>
               <textarea
                 id="export-css"
                 readOnly
@@ -2676,6 +2683,9 @@ export function App() {
                     ` Your place and draft last saved ${new Date(placeSavedAt).toLocaleString()}.`}
                 </p>
               )}
+              <StorageMeter
+                refreshKey={`${designsQuery.data?.designs.length ?? 0}:${placeSavedAt ?? ""}`}
+              />
               <div className="mt-4 flex">
                 <input
                   maxLength={120}
@@ -2886,6 +2896,9 @@ export function App() {
             Not affiliated with JanitorAI or Chub.{" "}
             <a href={KOFI_URL} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
               Support on Ko-fi
+            </a>{" · "}
+            <a href="https://sanaprae.github.io/praesidium-css-editor/" target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
+              Bio editor ↗
             </a>
           </p>
           <details className="mt-2">
@@ -3423,6 +3436,99 @@ function ChoiceButton({
   );
 }
 
+
+// Live About Me budget meter, shared by the Preset wizard and the main
+// Export tab so both count the same way: style block + bio against
+// Janitor's ~70,000-character About Me budget, warning past 68,000.
+// Chub has no documented bio limit, so there it just reports the count.
+function AboutMeBudgetMeter({
+  styleLength,
+  bioLength,
+  isChub,
+}: {
+  styleLength: number;
+  bioLength: number;
+  isChub: boolean;
+}) {
+  const total = styleLength + bioLength;
+  const overBudget = !isChub && styleLength > 68_000;
+  const headroom = 70_000 - total;
+  return (
+    <div role="status" aria-label={isChub ? "Chub export character count" : "About Me character budget"}>
+      <div className="flex flex-wrap justify-between text-xs text-[var(--dim)]">
+        <span>
+          Style block {styleLength.toLocaleString()} chars · bio {bioLength.toLocaleString()} ·{" "}
+          {isChub
+            ? `${total.toLocaleString()} characters (Chub's bio limit isn't publicly documented)`
+            : `${total.toLocaleString()} of ~70,000 About Me budget — ${
+                headroom >= 0
+                  ? `about ${headroom.toLocaleString()} characters of headroom left`
+                  : `about ${(-headroom).toLocaleString()} characters over`
+              }`}
+        </span>
+        {overBudget && (
+          <span className="font-semibold text-[var(--warn)]">
+            Over the 68,000 warning line — Janitor may cut the end.
+          </span>
+        )}
+      </div>
+      <div className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-2)]" aria-hidden>
+        <div
+          className={`h-full rounded-full ${overBudget ? "bg-[var(--warn)]" : "bg-[var(--accent)]"}`}
+          style={{ width: `${isChub ? 100 : Math.min(100, (total / 70_000) * 100)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+// Browser-storage readout for Saved. Both Praesidium editors share one
+// ~5 MB localStorage quota on sanaprae.github.io, so this sums every
+// key on the origin (key + value lengths, × 2 bytes for UTF-16), not
+// just this editor's — quota pressure from the other editor counts too.
+// Recomputed whenever refreshKey changes (save/delete) and on storage
+// events from other tabs.
+function StorageMeter({ refreshKey }: { refreshKey: string }) {
+  const [usedBytes, setUsedBytes] = useState<number | null>(null);
+  useEffect(() => {
+    const measure = () => {
+      try {
+        let chars = 0;
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key === null) continue;
+          chars += key.length + (localStorage.getItem(key)?.length ?? 0);
+        }
+        setUsedBytes(chars * 2);
+      } catch {
+        setUsedBytes(null);
+      }
+    };
+    measure();
+    window.addEventListener("storage", measure);
+    return () => window.removeEventListener("storage", measure);
+  }, [refreshKey]);
+  if (usedBytes === null) return null;
+  const usedMb = usedBytes / (1024 * 1024);
+  const pct = Math.min(100, (usedMb / 5) * 100);
+  return (
+    <div className="mt-3" role="status" aria-label="Browser storage used on this site">
+      <p className="text-xs text-[var(--dim)]">
+        ~{usedMb.toFixed(1)} MB of ~5 MB browser storage used on this site
+        {usedMb >= 4
+          ? " — nearly full; deleting saved designs or presets frees space for both editors."
+          : " (the two Praesidium editors share this quota)."}
+      </p>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-2)]" aria-hidden>
+        <div
+          className={`h-full rounded-full ${usedMb >= 4 ? "bg-[var(--warn)]" : "bg-[var(--accent)]"}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function PresetWizard({
   config,
   preview,
@@ -3508,7 +3614,6 @@ function PresetWizard({
     [previewConfig, isChub],
   );
   const bioLength = preview.bio.length;
-  const overBudget = !isChub && styleLength > 68_000;
   const followIssues = followLabelIssues(draft);
   const followBlocked = followIssues.some((issue) => issue.level === "error");
 
@@ -3718,29 +3823,8 @@ function PresetWizard({
           />
         )}
       </div>
-      <div className="pt-2" role="status" aria-label={isChub ? "Chub export character count" : "About Me character budget"}>
-        <div className="flex flex-wrap justify-between text-xs text-[var(--dim)]">
-          <span>
-            Style block {styleLength.toLocaleString()} chars · bio {bioLength.toLocaleString()} ·{" "}
-            {isChub
-              ? `${(styleLength + bioLength).toLocaleString()} characters (Chub's bio limit isn't publicly documented)`
-              : `${(styleLength + bioLength).toLocaleString()} of ~70,000 About Me budget`}
-          </span>
-          {overBudget && (
-            <span className="font-semibold text-[var(--warn)]">
-              Over the 68,000 warning line — Janitor may cut the end.
-            </span>
-          )}
-        </div>
-        <div
-          className="mt-1 h-2 overflow-hidden rounded-full bg-[var(--surface-2)]"
-          aria-hidden
-        >
-          <div
-            className={`h-full rounded-full ${overBudget ? "bg-[var(--warn)]" : "bg-[var(--accent)]"}`}
-            style={{ width: `${isChub ? 100 : Math.min(100, ((styleLength + bioLength) / 70_000) * 100)}%` }}
-          />
-        </div>
+      <div className="pt-2">
+        <AboutMeBudgetMeter styleLength={styleLength} bioLength={bioLength} isChub={isChub} />
       </div>
 
       <div className="pt-3">

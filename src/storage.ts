@@ -454,6 +454,8 @@ export function importBackupJson(text: string): { designCount: number; presetCou
     const d = entry as Record<string, unknown>;
     if (
       typeof d.id !== "number" ||
+      !Number.isInteger(d.id) ||
+      d.id <= 0 ||
       typeof d.name !== "string" ||
       typeof d.payload !== "string" ||
       d.payload.length > MAX_PAYLOAD
@@ -500,6 +502,8 @@ export function importBackupJson(text: string): { designCount: number; presetCou
     const preset = entry as Record<string, unknown>;
     if (
       typeof preset.id !== "number" ||
+      !Number.isInteger(preset.id) ||
+      preset.id <= 0 ||
       typeof preset.name !== "string" ||
       typeof preset.configJson !== "string" ||
       preset.configJson.length > MAX_PAYLOAD
